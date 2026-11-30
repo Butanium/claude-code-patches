@@ -1,6 +1,6 @@
 {
   "name": "midturn-team-messages",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Teammate messages that arrive mid-turn reach the model at its next step, and only once",
   "types": "./types/index.d.ts"
 }

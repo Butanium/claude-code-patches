@@ -52,6 +52,9 @@ type Block = { type?: string; text?: string; content?: unknown }
 // reload mid-step leaves the held messages for the turn's end.
 let expected: number | undefined
 let stored = 0
+// Interactive sessions only: the `-p` / stream-json hosts (desktop app, SDK) deliver team
+// messages through another queue, and this mod was only tested in the terminal.
+let active = false
 
 // The appended row is not drawn (the person does not see it as typed), so each message
 // gets one dim transcript line, the way the engine shows "Message from @name".
@@ -82,6 +85,11 @@ async function stepDone($: EngineInterface): Promise<void> {
 }
 
 export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    active = e.isInteractive
+    return next(e)
+  })
+
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       await update($, isRunning, () => true)
@@ -92,7 +100,7 @@ export const register: Register = on => {
   })
 
   on('session.receive', async ($, e, next) => {
-    if (e.agentId !== undefined || !('teammate' in e.origin) || isProtocol(e.text)) return next(e)
+    if (!active || e.agentId !== undefined || !('teammate' in e.origin) || isProtocol(e.text)) return next(e)
     if (!(await read($, isRunning))) return next(e)
     const h: Held = { from: e.origin.teammate, text: e.text }
     await update($, held, list => [...list, h])
@@ -114,7 +122,7 @@ export const register: Register = on => {
   })
 
   on('session.append', async ($, e, next) => {
-    if (e.agentId !== undefined || e.door === 'note') return next(e)
+    if (!active || e.agentId !== undefined || e.door === 'note') return next(e)
     let row = e
     if (e.door === 'hook-context') {
       let changed = false

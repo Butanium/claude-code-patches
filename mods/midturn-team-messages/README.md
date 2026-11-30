@@ -10,7 +10,9 @@ claude-code-hooks) injected such messages mid-turn, but could not stop the engin
 delivery at the end of the turn. Sessions then got every mid-turn message twice and
 answered the second copy with a turn of its own ("Already landed: this is a repeat").
 
-What the mod does, for the main loop of each session (lead or pane teammate):
+What the mod does, for the main loop of each interactive session (lead or pane teammate;
+`-p` and stream-json hosts such as the desktop app deliver team messages through another
+queue and are left alone, untested):
 - A plain-text team message that arrives while a turn runs is taken at `session.receive`,
   so the engine never queues it.
 - When the last tool result of the running step is stored, the held messages are appended

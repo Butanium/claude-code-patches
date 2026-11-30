@@ -16,6 +16,7 @@ function mockWorld(on: On) {
     return { text: e.text }
   })
   on('session.receive', (_$, e) => ({ text: e.text }))
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_$, e) => ({ text: e.answer }))
   on('turn.step', async function* (_$: unknown, e: { turnId: string; index: number }) {
@@ -29,6 +30,7 @@ function mockWorld(on: On) {
   return world
 }
 
+const START = { cwd: '/x', surface: 'terminal', isInteractive: true } as const
 const TURN_START = { text: 'go', turnId: 't1' }
 const TURN_END = { answer: 'ok', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as const
 const MATE = { kind: 'peer', teammate: 'mate', isVerified: false } as const
@@ -59,6 +61,7 @@ test('pure helpers', () => {
 
 test('idle: the engine delivers', async ($, on) => {
   const world = mockWorld(on)
+  await $.session.start(START)
   const r = await $.session.receive(receive('hello'))
   expect(r).toEqual({ text: 'hello' })
   expect(world.appended).toEqual([])
@@ -66,6 +69,7 @@ test('idle: the engine delivers', async ($, on) => {
 
 test('mid-turn: appended once, after the last tool result of the step', async ($, on) => {
   const world = mockWorld(on)
+  await $.session.start(START)
   world.toolUses = 2
   await $.turn.start(TURN_START)
   const r = await $.session.receive(receive('stop, plan changed'))
@@ -85,6 +89,7 @@ test('mid-turn: appended once, after the last tool result of the step', async ($
 
 test('a message held when the turn ends goes out as one turn', async ($, on) => {
   const world = mockWorld(on)
+  await $.session.start(START)
   await $.turn.start(TURN_START)
   await runStep($, 0)
   await $.session.receive(receive('one'))
@@ -99,7 +104,17 @@ test('a message held when the turn ends goes out as one turn', async ($, on) => 
 
 test('protocol frames and subagent deliveries pass through', async ($, on) => {
   mockWorld(on)
+  await $.session.start(START)
   await $.turn.start(TURN_START)
   expect(await $.session.receive(receive('{"type":"idle_notification"}'))).toEqual({ text: '{"type":"idle_notification"}' })
   expect(await $.session.receive({ origin: MATE, text: 'x', agentId: 'a1' } as never)).toEqual({ text: 'x' })
+})
+
+test('a non-interactive session is left to the engine', async ($, on) => {
+  const world = mockWorld(on)
+  await $.session.start({ ...START, isInteractive: false })
+  await $.turn.start(TURN_START)
+  expect(await $.session.receive(receive('hello'))).toEqual({ text: 'hello' })
+  await $.turn.complete(TURN_END)
+  expect(world.prompts).toEqual([])
 })
