@@ -71,3 +71,6 @@ installed copy turned off via `--settings`. On 2.1.321, 0.0.4 gave the parent `s
 fork `full` (the fork wrote 434 tokens of cache), and 0.0.5 gave `short` in both (the fork wrote
 16 tokens and read the parent's whole prefix).
 
+0.0.6 (2026-11-30): the per-notice decision line goes to the debug log alone. On 2.1.321
+`$.ui.log` draws in the transcript by default, so every notice put a dim line in the
+person's terminal.

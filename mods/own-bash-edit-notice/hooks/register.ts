@@ -114,7 +114,7 @@ export function register(on: any): void {
     const recent = (ran.get(loop(e)) ?? []).filter((r) => r.step >= since)
     const cmd = recent.map((r) => r.cmd).findLast((c) => wrote(c, shown, abs, home, cwd))
     $.ui.log(`own-bash-edit-notice: ${abs} at step ${steps.get(loop(e))}, ${recent.length} candidate command(s), `
-      + (cmd === undefined ? "full notice kept" : "shortened"))
+      + (cmd === undefined ? "full notice kept" : "shortened"), { to: "debug" })
     if (cmd === undefined) return next(e)
     const head = cmd.replace(/\s+/g, " ").slice(0, 80)
     const text = `Note: ${shown} changed on disk after your own Bash command (\`${head}\`), so its diff is left out. `
