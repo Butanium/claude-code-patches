@@ -494,6 +494,15 @@ def _psq(s: str) -> str:
 # ----------------------------------------------------------------------------- mock Messages API
 
 
+_mock_ids = iter(range(1, 1 << 62))
+
+
+def _mock_message_id() -> str:
+    """A fresh id per response: the CLI merges consecutive assistant rows that share
+    a message id, so a fixed id glues separate mock turns into one message."""
+    return f"msg_mock_{next(_mock_ids)}"
+
+
 def stop_reason_for(blocks: list[dict]) -> str:
     return "tool_use" if any(b["type"] == "tool_use" for b in blocks) else "end_turn"
 
@@ -504,7 +513,7 @@ def sse_message(blocks: list[dict], stop_reason: str | None = None) -> bytes:
     {"type": "tool_use", "id": ..., "name": ..., "input": {...}})."""
     stop_reason = stop_reason or stop_reason_for(blocks)
     ev = [("message_start", {"type": "message_start", "message": {
-        "id": "msg_mock", "type": "message", "role": "assistant", "model": "claude-mock",
+        "id": _mock_message_id(), "type": "message", "role": "assistant", "model": "claude-mock",
         "content": [], "stop_reason": None, "stop_sequence": None,
         "usage": {"input_tokens": 10, "output_tokens": 1}}})]
     for i, b in enumerate(blocks):
@@ -568,7 +577,7 @@ class MockMessagesAPI:
                 blocks = mock.reply(body)
                 if body.get("stream"):
                     return self._send(200, "text/event-stream", sse_message(blocks))
-                msg = {"id": "msg_mock", "type": "message", "role": "assistant", "model": "claude-mock",
+                msg = {"id": _mock_message_id(), "type": "message", "role": "assistant", "model": "claude-mock",
                        "content": [({"signature": "bW9jaw==", **b} if b["type"] == "thinking" else b) for b in blocks],
                        "stop_reason": stop_reason_for(blocks), "stop_sequence": None,
                        "usage": {"input_tokens": 10, "output_tokens": 5}}
