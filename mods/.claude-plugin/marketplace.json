@@ -38,6 +38,11 @@
       "name": "midturn-team-messages",
       "source": "./midturn-team-messages",
       "description": "Team messages that arrive mid-turn reach the model at the running turn's next step, once, instead of a second time as a turn of their own"
+    },
+    {
+      "name": "artifact-lease",
+      "source": "./artifact-lease",
+      "description": "Publish over an artifact this session has not read, without re-reading it, when the live version is still the one this machine last published from the same file"
     }
   ]
 }

@@ -12,6 +12,7 @@ behavior through documented hook events instead of editing the binary:
 | `prompt-queue/` | `/queue <prompt>` holds a prompt until Claude is idle instead of folding it into the running turn; `/hqueue` also waits for background jobs; held prompts are listed in a band above the input ([README](prompt-queue/README.md)) |
 | `progress/` | `/progress`: a shortcut for `/btw how is it going? anything i should know?`; the answer is drawn in a band above the prompt and stays out of the transcript ([README](progress/README.md)) |
 | `midturn-team-messages/` | a team message that arrives while a session works reaches the model after the running step's tool results, once; the engine's end-of-turn redelivery is taken ([README](midturn-team-messages/README.md)) |
+| `artifact-lease/` | a session can update an artifact it has not read, without re-reading it, when the live version is still the one this machine last published from the same file ([README](artifact-lease/README.md)) |
 
 ## Loading them
 

@@ -1,0 +1,1 @@
+{"name": "artifact-lease", "version": "0.1.0", "description": "Publish over an artifact this session has not read when the live version is still the one this machine last published from the same file"}
