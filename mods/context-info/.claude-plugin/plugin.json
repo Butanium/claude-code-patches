@@ -1,0 +1,5 @@
+{
+  "name": "context-info",
+  "version": "0.1.0",
+  "description": "Tells the agent when its context passes 300k/500k/700k/900k tokens, and gives it tools to compact, clear with a handoff, or hop onto a ctxplan successor by itself"
+}

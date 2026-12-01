@@ -43,6 +43,11 @@
       "name": "artifact-lease",
       "source": "./artifact-lease",
       "description": "Publish over an artifact this session has not read, without re-reading it, when the live version is still the one this machine last published from the same file"
+    },
+    {
+      "name": "context-info",
+      "source": "./context-info",
+      "description": "Tells the agent when its context passes 300k/500k/700k/900k tokens, and gives it tools to compact, clear with a handoff, or hop onto a ctxplan successor by itself"
     }
   ]
 }
