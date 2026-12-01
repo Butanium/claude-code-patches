@@ -88,7 +88,7 @@ without the mod cannot offer a mod tool its parent had loaded, so its `tools` di
 - `probe.py`: end to end against the mock Messages API of `../../tests/_harness.py`, no tokens.
   An interactive session in a sandboxed config plays scripted turns with scripted context
   sizes. Phases: `notice`, `compact`, `compact_wait`, `cancel_tool`, `cancel_prompt`, `clear`,
-  `hop`, `goal` (a Stop hook blocks the turn end once), `headless` (`-p`, and a stream-json host
+  `hop`, `hop_ctxplan` (the real path: `ctxplan apply` in the turn, then the tool, unforced), `goal` (a Stop hook blocks the turn end once), `headless` (`-p`, and a stream-json host
   with the desktop app's or Remote Control's environment; `--host-binaries` adds the desktop
   app's CLI build), `team` (a lead and a pane teammate clear and hop, then exchange messages).
   `--beside midturn-team-messages,session-autocompact,prompt-queue` loads other mods with it;
@@ -104,6 +104,8 @@ check passes, alone and beside the three mods above, and `test_live.py` passes (
 tool load read 56.7k tokens from cache and wrote 1.7k, with and without the mod).
 
 ## Not covered
+
+- Whether a `/goal` set in the session survives a clear or a hop (untested).
 
 - Hop in the desktop app and in Remote Control sessions.
 - A session already past its window: the model cannot call a tool there.

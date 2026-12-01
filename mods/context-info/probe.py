@@ -114,6 +114,9 @@ def script(name, last):
                lambda: [tu("toolu_B1_1", T + "compact", then="THEN-B1")],
                lambda: [tu("toolu_B1_2", "Bash", command="sleep 3; echo bg-done", description="d", run_in_background=True)],
                lambda: (time.sleep(8), text("b1-slow-ending"))[1]],
+        "X1": [lambda: [bash("toolu_X1_0", f"python3 {CTXPLAN} apply {arg} --no-exact")],
+               lambda: [tu("toolu_X1_1", T + "hop", session_id=printed_sid(), welcome="WELCOME-X1")],
+               lambda: text("x1-ending")],
         "T1": [lambda: [bash("toolu_T1_0", "echo t1")], lambda: text("t1-done")],
         "P1": [lambda: [{"type": "tool_use", "id": "toolu_P1_0", "name": "Agent", "input": {"name": "mate", "description": "probe teammate", "prompt": "MATE-PROMPT: reply ok and stop."}}],
                lambda: text("p1-spawned")],
@@ -122,7 +125,16 @@ def script(name, last):
     return S.get(name)
 
 
+BODY = [None]
+CTXPLAN = Path.home() / ".claude/skills/successor-context/ctxplan.py"
+
+
+def printed_sid():
+    return (re.findall(r"claude -r ([0-9a-f-]{36})", json.dumps(BODY[0].get("messages"))) or [""])[-1]
+
+
 def reply(body):
+    BODY[0] = body
     last = "\n".join(walk_strings([m.get("content") for m in trailing(body)]))
     if SUMMARY_MARK in last or SUMMARY_MARK in json.dumps(body.get("system") or ""):
         return text("<summary>PROBE-SUMMARY-TEXT</summary>")
@@ -556,6 +568,27 @@ class Run:
         check("compact: a task notification waiting at the turn end is handled first, then the compaction runs",
               i_note is not None and i_sum is not None and i_note < i_sum, f"notification request {i_note}, summariser request {i_sum} of {len(allr)}")
         check("compact: the continuation prompt follows", any("THEN-B1" in flat(b) and "The compaction you asked for is done" in flat(b) for b in allr))
+
+    def ph_hop_ctxplan(self, handoff, flag):
+        """The real path: `ctxplan apply` writes the successor in the same turn, then the hop tool, unforced."""
+        TOK[0] = 120_000
+        self.type("CTX-SOURCE-MARK S:T1 before")
+        self.settle(5)
+        src = self.sid()
+        plan = self.sb.cwd / "plan.toml"
+        plan.write_text(f'source = "{src}"\nlabel = "probe successor"\n\n[[op]]\nkind = "stub_results"\nturns = "1-"\nmin_tokens = 1\n')
+        n0 = len(msg_bodies(self.mock))
+        self.type(f"S:X1 arg={plan}")
+        self.settle(12)
+        reqs = msg_bodies(self.mock)[n0:]
+        res = re.findall(r'toolu_X1_1", "type": "tool_result", "content": "([^"]{0,160})', " ".join(flat(b) for b in reqs))
+        print("  ctxplan printed:", printed_sid() or "(no id)", "| hop tool result:", res[-1:] )
+        last = reqs[-1]
+        check("hop after ctxplan apply: accepted without force and the welcome ran in the successor",
+              "Welcome to the other side" in flat(last) and "WELCOME-X1" in flat(last) and self.sid() != src,
+              f"sid {src[:8]} -> {self.sid()[:8]}")
+        check("hop after ctxplan apply: the successor holds the source's conversation with stubbed results",
+              "CTX-SOURCE-MARK" in flat(last) and "ctxplan show" in flat(last))
 
     def ph_goal(self, handoff, flag):
         """A Stop hook that refuses to end the turn once, as /goal does, against an armed clear."""
