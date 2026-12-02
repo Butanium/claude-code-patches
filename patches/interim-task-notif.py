@@ -64,6 +64,16 @@ interim notification to the main session. The non-waking pointer the main
 session gets when one of its agents now reports to another agent (gated on the
 `tengu_moonlit_peacock` flag and on interactive mode) is left alone.
 
+2.1.332 can deliver an agent's report to the main session as a chat message
+from the agent instead of inside the notification (`asMessage`, gated on a
+flag; the notification then says "Its result was sent to you as a message from
+this agent."). The message object is built before the loop and passed to the
+enqueue helper as a fourth argument (`mdn(e,ys,()=>qn(ys),Lo)`), which enqueues
+it inside the same deferred callback as the notification. The guard is
+unchanged and skips both, so an interim report is dropped in either form. The
+auto-mode review bookkeeping of a flagged report runs while the message is
+built, above the guard, as in stock.
+
 What still arrives:
 - The notification an agent sends when it stops with no background work left,
   and failure / stop notifications. These are byte-identical to stock.
@@ -176,7 +186,7 @@ SITE_ASKERS = re.compile(
     rb",(?P<t>" + JSID + rb")=(?P=cond)\?"
     rb'"(?P<note>' + re.escape(NOTE_HEAD) + rb'[^"]*)":.{0,4000}?'
     rb"for\(let (?P<r>" + JSID + rb") of " + JSID + rb"\)if\((?P=r)!==" + JSID
-    + rb"(?=\)" + JSID + rb"\(" + JSID + rb",(?P=r),\(\)=>" + JSID + rb"\((?P=r)\)\))",
+    + rb"(?=\)" + JSID + rb"\(" + JSID + rb",(?P=r),\(\)=>" + JSID + rb"\((?P=r)\)(?:," + JSID + rb")?\))",
     re.DOTALL,
 )
 SITES = (SITE_ASKERS, SITE_HELPER, SITE_HOISTED, SITE_INLINE)

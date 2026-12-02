@@ -227,6 +227,10 @@ class Sandbox:
         g["remoteControlAtStartup"] = False
         g["autoUpdates"] = False
         g["promptSuggestionEnabled"] = False  # ghost text in the input box confuses send()
+        # 2.1.334's startup dialog "Autocompact now defaults to … tokens" swallows the first
+        # keystrokes; it is skipped for an account (or, logged out, a device id) listed here.
+        ids = [(g.get("oauthAccount") or {}).get("accountUuid"), g.get("userID")]
+        g["lowerAutoWindowAskedOf"] = sorted({*(g.get("lowerAutoWindowAskedOf") or []), *filter(None, ids)})
         self.trust(self.cwd, g)
         (self.config / ".claude.json").write_text(json.dumps(g), encoding="utf-8")
         os.chmod(self.config / ".claude.json", 0o600)

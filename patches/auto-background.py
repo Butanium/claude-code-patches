@@ -64,6 +64,14 @@ The timeout helper now also takes `subagentCapMs` (async subagents, 0 unless the
 `tengu_maple_ferry` flag sets it), so where a cap is on, a `sleep`-led command
 gets the clamp every other subagent command gets.
 
+2.1.332 adds an alternative to the predicate:
+`fs=(!Qn||So!==void 0)&&(bJi(ln)||ht===void 0&&So===void 0&&u_r()),` where
+`u_r()` is the `tengu_foamy_pond` flag (default off) and `ht` the wall cap. With
+the flag on, a `sleep`-led command without a wall cap or kept starter is
+eligible too, so upstream is heading where this patch already is. Forcing the
+predicate call makes the alternative unreachable; `canAutoBackground:fs&&So===
+void 0` is unchanged.
+
 Same-length edit (Bun single-file executable, JS blob carries length
 metadata). The predicate call is only ~8 bytes, so the marker is whatever
 prefix of `autobg` fits inside `!0/*...*/` — the patched shape itself
@@ -99,8 +107,12 @@ _HEAD = (
     rb"=(?:!" + JSID + rb"&&(?:" + JSID + rb"===void 0&&)?"
     rb"|\(!" + JSID + rb"\|\|" + JSID + rb"!==void 0\)&&)"
 )
-STOCK_TAIL = _HEAD + rb"(" + JSID + rb"\(" + JSID + rb"\)),"
-PATCHED_TAIL = _HEAD + rb"(!0(?:/\*[a-z]*\*/| *)),"
+# 2.1.332 ORs a flag-gated alternative after the predicate:
+# `&&(bJi(ln)||ht===void 0&&So===void 0&&u_r()),` — the predicate call is still
+# what gets forced, and the alternative becomes dead code.
+_OR_ALT = rb"(?:\|\|[^,;]{1,100}\))?,"
+STOCK_TAIL = _HEAD + rb"\(?(" + JSID + rb"\(" + JSID + rb"\))" + _OR_ALT
+PATCHED_TAIL = _HEAD + rb"\(?(!0(?:/\*[a-z]*\*/| *))" + _OR_ALT
 MARKER_TEXT = b"autobg"
 
 

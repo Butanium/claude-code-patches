@@ -41,6 +41,20 @@ re-derive after an update:
 `scripts/cli-patches/clisrc.py --find 'searchHint:"send messages to agent'`
 locates the tool literal and its shouldDefer flag.
 
+2.1.332 rewrote the deferral predicate: a tool with `alwaysLoad` true is never
+deferred, and before `shouldDefer` it now checks MCP, a "rare builtins" set
+(`tengu_shiny_stardust`, not SendMessage) and a server-delivered defer list
+(`tengu_snug_nautilus`, empty by default). SendMessage gained
+`get alwaysLoad(){return iK()}`, which is true only for a session whose
+messages go through the session service (`sendsViaSessionService`, a remote
+transport gated on `tengu_resilient_waffle`); a local terminal session still
+gets it deferred. The flag flip is unchanged and `.shouldDefer` still has the
+one reader. 2.1.334 adds `classifierOnly:` after `alwaysLoad`, so the pattern
+allows any short run of properties between `shouldDefer` and `isReadOnly`. It
+also adds a second reader: an MCP server that serves a shipped tool's name
+copies that tool's `alwaysLoad` / `shouldDefer`, so such a stand-in for
+SendMessage would be loaded up front too.
+
 Idempotency: the patched shape is unique and doubles as the applied-marker.
 
 Contract (cli-patches): stderr reports applied/confirmed, exit 0.
@@ -55,7 +69,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from _binpatch import JSID, apply_patch, candidate_binaries, read_binary, splice
 
-_TAIL = rb",isReadOnly\((" + JSID + rb")\)\{return typeof \1\.message"
+# Properties keep landing between the two (2.1.332 `get alwaysLoad(){…}`, 2.1.334
+# `classifierOnly:()=>…`), so the tail allows a short gap that stays inside the
+# same tool literal: no statement end, no second `shouldDefer`.
+_TAIL = (
+    rb",(?:(?!shouldDefer)[^;]){0,300}?"
+    rb"isReadOnly\((" + JSID + rb")\)\{return typeof \1\.message"
+)
 PATTERN = re.compile(rb"shouldDefer:!0" + _TAIL)
 PATCHED = re.compile(rb"shouldDefer:!1" + _TAIL)
 

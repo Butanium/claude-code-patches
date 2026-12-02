@@ -30,6 +30,8 @@ The patch:
     makes that `let T=n.cwd||OIn();`, which is what 2.1.321 had natively
     (`let T=P||pe();` with `P` the destructured cwd).
     2.1.330 has a single pane spawner (`let _=IKr();`) and gets the same edit.
+    2.1.332 no longer passes `prompt` in the options object that follows;
+    the regexes take it as optional.
   - 2.1.330 routes the teammate spawn through the plugin `agent.spawn` hook
     first, passing it `cwd:void 0`. That call is left as is: hooks see no cwd,
     and the hook's rewritten spawn does not carry one into spawnTeammate.
@@ -94,7 +96,7 @@ PANE_STOCK = re.compile(
     rb'Error\("Internal error: session team not initialized\.'
     rb'(?P<cut> This should have happened at startup when agent swarms are enabled\."\);)'
     rb"(?P<dir>let (?P<t>" + JSID + rb")=(?P<fn>" + JSID + rb")\(\);)return " + JSID + rb"\(" + JSID + rb","
-    + JSID + rb",\{agentType:" + JSID + rb",model:" + JSID + rb",prompt:" + JSID + rb",planModeRequired:"
+    + JSID + rb",\{agentType:" + JSID + rb",model:" + JSID + rb"(?:,prompt:" + JSID + rb")?,planModeRequired:"
     + JSID + rb",cwd:(?P=t)\}",
     re.S,
 )
@@ -106,7 +108,7 @@ PANE_NATIVE = re.compile(
 PANE_PATCHED = re.compile(
     rb'Error\("Internal error: session team not initialized\."\); *let (?P<t>' + JSID + rb")="
     + JSID + rb"\.cwd\|\|" + JSID + rb"\(\);return " + JSID + rb"\(" + JSID + rb"," + JSID
-    + rb",\{agentType:" + JSID + rb",model:" + JSID + rb",prompt:" + JSID + rb",planModeRequired:"
+    + rb",\{agentType:" + JSID + rb",model:" + JSID + rb"(?:,prompt:" + JSID + rb")?,planModeRequired:"
     + JSID + rb",cwd:(?P=t)\}"
 )
 
