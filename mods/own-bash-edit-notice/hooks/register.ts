@@ -12,13 +12,19 @@
 //   - it plausibly WROTE it: a redirect into that path, or a writing verb (sed -i, tee,
 //     mv/cp, patch, truncate, git checkout/restore/apply/stash/reset, a python/node/perl/
 //     ruby script) in a command naming it. `cat`, `jq .`, `git diff`, `grep` don't count.
-// The engine asks again for every attachment on resume, and a `--resume --fork-session`
-// fork is a fresh process with no command history, so each shortening is saved in
-// $.store under a hash of the original notice and replayed. Otherwise the fork sends the
-// full notice where its parent sent the short one, the requests diverge there, and the
-// fork rewrites the whole context instead of reading the parent's cache.
+// The short text is written into the transcript row itself (`session.append`, door
+// `attachment`), so a resume or a `--resume --fork-session` fork reads it from its own
+// transcript and sends what its parent sent. Only a session whose transcript holds the row
+// can get the short text.
+// Before 0.0.7 the row kept the full notice and the short text was saved in $.store under
+// a hash of the session cwd plus the notice, then replayed whenever that notice came up
+// again. Sessions from before still need that replay to keep their prompt cache, so it
+// stays, read-only. A saved entry is deleted as soon as the same notice is kept in full by
+// this version, so it cannot be replayed onto a change the session did not make.
 
 const WRITE_VERB = /\bsed\s+(?:-\S+\s+)*-i|\bperl\s+-\S*i|\btee\b|\bmv\b|\bcp\b|\bpatch\b|\btruncate\b|\bgit\s+(?:checkout|restore|apply|stash|reset)\b|\bpython3?\b|\bnode\b|\bruby\b|\bperl\b/
+// The row's text: the notice, inside the engine's <system-reminder> wrapper when it has one.
+const NOTE = /^(<system-reminder>\n)?(Note: (.+?) changed on disk since you last read it[\s\S]*?)(\n<\/system-reminder>)?$/
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 type Ran = { cmd: string; step: number }
@@ -49,8 +55,6 @@ function relatives(c: string, abs: string, home: string, cwd: string): string[] 
   return [...new Set(dirs.filter((d) => d && abs.startsWith(d + "/")).map((d) => abs.slice(d.length + 1)))]
 }
 
-const STORE_MAX = 4000 // ~330 bytes each, well under the store's 4 MiB
-
 // FNV-1a over UTF-16 code units, two seeds: 64 bits, no imports needed.
 export function noticeKey(text: string): string {
   let a = 0x811c9dc5, b = 0x01000193 ^ 0x5bd1e995
@@ -62,13 +66,11 @@ export function noticeKey(text: string): string {
   return "short:" + (a >>> 0).toString(16).padStart(8, "0") + (b >>> 0).toString(16).padStart(8, "0")
 }
 
-async function remember($: any, key: string, text: string): Promise<void> {
+async function forget($: any, key: string): Promise<void> {
   try {
-    await $.store.set(key, text)
-    const keys: string[] = await $.store.keys()
-    if (keys.length > STORE_MAX) for (const k of keys.slice(0, keys.length - STORE_MAX)) await $.store.delete(k)
+    if ((await $.store.get(key)) !== undefined) await $.store.delete(key)
   } catch (err) {
-    $.ui.log(`own-bash-edit-notice: could not save the shortening (${err})`)
+    $.ui.log(`own-bash-edit-notice: could not delete a saved shortening (${err})`, { to: "debug" })
   }
 }
 
@@ -96,30 +98,40 @@ export function register(on: any): void {
     return next(e)
   })
 
-  on("prompt.attachment", { type: "edited_text_file" }, async ($: any, e: any, next: any) => {
-    const m = /^Note: (.+?) changed on disk since you last read it/.exec(e.text)
-    if (!m) return next(e)
+  on("session.append", { door: "attachment" }, async ($: any, e: any, next: any) => {
+    if (e.message?.name !== "edited_text_file") return next(e)
+    const blocks: any[] = e.message.content ?? []
+    const at = blocks.findIndex((b) => b?.type === "text" && NOTE.test(b.text))
+    if (at < 0) return next(e)
+    const [, open = "", inner, shown, close = ""] = NOTE.exec(blocks[at].text)!
     const cwd = await $.session.cwd()
-    const key = noticeKey(cwd + "\0" + e.text)
-    const saved = await $.store.get(key)
-    if (typeof saved === "string") return next({ ...e, text: saved })
-    const shown = m[1]
     // A hooks module has no `process`: HOME comes through $.env.
     const home = (await $.env.get("HOME")) ?? ""
     let abs = shown.startsWith("~/") && home ? home + shown.slice(1) : shown
     if (!abs.startsWith("/")) abs = `${cwd}/${abs.replace(/^\.\//, "")}`
-    // turn.step for this request fires before its attachments are resolved, so the
-    // previous request is step - 1: commands tagged with it ran after that request.
-    const since = (steps.get(loop(e)) ?? 0) - 1
-    const recent = (ran.get(loop(e)) ?? []).filter((r) => r.step >= since)
+    // The row is appended before the next request's turn.step, so the commands tagged with
+    // the current step are the ones that ran after the latest request. If a build appended
+    // it after turn.step instead, no command would match and the full notice would stay.
+    const now = steps.get(loop(e)) ?? 0
+    const recent = (ran.get(loop(e)) ?? []).filter((r) => r.step === now)
     const cmd = recent.map((r) => r.cmd).findLast((c) => wrote(c, shown, abs, home, cwd))
-    $.ui.log(`own-bash-edit-notice: ${abs} at step ${steps.get(loop(e))}, ${recent.length} candidate command(s), `
+    $.ui.log(`own-bash-edit-notice: ${abs} at step ${now}, ${recent.length} candidate command(s), `
       + (cmd === undefined ? "full notice kept" : "shortened"), { to: "debug" })
-    if (cmd === undefined) return next(e)
+    if (cmd === undefined) {
+      await forget($, noticeKey(cwd + "\0" + inner))
+      return next(e)
+    }
     const head = cmd.replace(/\s+/g, " ").slice(0, 80)
     const text = `Note: ${shown} changed on disk after your own Bash command (\`${head}\`), so its diff is left out. `
       + `The copy of it in your context is stale; Read it before relying on its exact current content.`
-    await remember($, key, text)
-    return next({ ...e, text })
+    const content = blocks.map((b, j) => (j === at ? { ...b, text: open + text + close } : b))
+    return next({ ...e, message: { ...e.message, content } })
+  })
+
+  // Rows stored in full before 0.0.7 whose short text is in $.store. Nothing is added to it.
+  on("prompt.attachment", { type: "edited_text_file" }, async ($: any, e: any, next: any) => {
+    if (!/^Note: .+? changed on disk since you last read it/.test(e.text)) return next(e)
+    const saved = await $.store.get(noticeKey((await $.session.cwd()) + "\0" + e.text))
+    return next(typeof saved === "string" ? { ...e, text: saved } : e)
   })
 }
