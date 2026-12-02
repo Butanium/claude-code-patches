@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI patch: let a pane (tmux) teammate spawn teammates of its own, which know who spawned them.
+"""CLI patch: let a teammate spawn teammates of its own, which know who spawned them.
 
 Stock behavior (2.1.321 and 2.1.332): the team roster is flat. A teammate's Agent
 call with `name` throws "Teammates cannot spawn other teammates — the team roster
@@ -57,11 +57,47 @@ lead (they apply only to binaries that have the mechanism):
   F5  The inbox poller classifies shutdown approvals in teammates too (2.1.332
       skips them there; E8 then processes them).
 
-Not changed: permission and plan-approval requests still go to team-lead, which
-is where the human answers them. In-process teammates still can't spawn
-teammates. On 2.1.332+ the lead can't shut a nested teammate down itself (it
-doesn't hold that teammate's key, so the request arrives unsigned and is dropped
-as forged); its spawner can, and it closes when its spawner or the lead exits.
+Phase 2 (2026-12-02) rewrites some of the output of the edits above, so a binary patched
+by the first version of this script is upgraded in place; a fresh binary gets phase 1, then
+phase 2. Every phase-2 edit keeps the phase-1 signature of the region it rewrites.
+  G1  (E1) The gate is gone: in-process teammates (the desktop app runs every teammate
+      in-process) spawn teammates too. Also stashes this process's own lead-verify key
+      list, minus its timestamp, in `Date.nTk`.
+  G2  Agent tool prompt, in-process-teammate branch: says what `name` does.
+  G3  The in-process spawner records `spawnedBy` (the spawning teammate's name, from its
+      tool-use context) in the member entry and passes it to the runner as the sender of
+      the first message.
+  G4  (E3) The pane-id update keeps a `spawnedBy` already in the entry when this process
+      has no agent name (2.1.321's in-process spawner calls it after writing the entry).
+  G5  (E5) Where a shutdown approval goes. In-process: to team-lead, whose process runs
+      the teammate and removes it (phase 1 sent it to the spawner and left the spawner's
+      name in the lead process's `Date.nTp`). Pane: to whoever sent the request (Z1,
+      2.1.332+), else to the spawner. When that isn't the spawner, the spawner also gets
+      a plain "I have shut down." from the teammate. A failed team-config read is retried.
+  G9  (E6) A shutdown rejection goes to whoever sent the request, else to the spawner.
+  Z3  When a session's inbox poller processes a shutdown approval from a member that is
+      not in its in-memory roster, it still removes that member from the team config by
+      name (same bytes, two statements swapped). On 2.1.332+ the lead gets such an
+      approval from a nested teammate it asked to shut down itself, after the approval
+      has passed the lead's own request check.
+2.1.332+ only (lead-signed messages), so that the lead, and any spawner, can reach a
+teammate further down the tree: a spawner passes its teammate a list of verify keys, the
+one it generated for that teammate followed by its own list. A teammate trusts a signature
+by any key in its list. A signer that holds no key for the recipient signs with its key
+for the nearest ancestor it holds one for. Private keys never leave the process.
+  G6  The key-list parser reads the first key (stock: the string must be exactly one key).
+  G7  A spawner appends `Date.nTk` to the key it generates; the signer looks the
+      recipient up in `Date.nTr` first; the verifier accepts any key in the list.
+  G8  Before a write the signer would sign, the mailbox writer walks `spawnedBy` in the
+      team config from the recipient up to a member whose key it holds and records that
+      route in `Date.nTr` (the recipient itself when it holds its key).
+  Z1  A pane teammate records who sent the shutdown request it verified (`Date.nTq`).
+
+Not changed: permission and plan-approval requests still go to team-lead, which is where
+the human answers them. An in-process teammate's exit does not close the teammates it
+spawned (the lead's process still runs them and can shut them down). A teammate that
+answers an in-process shutdown request must still address its shutdown_response to
+team-lead (the frame goes there anyway).
 
 Bytes: every edit pays for itself inside its own region, from log or error
 strings in the same function (named in each builder below).
@@ -405,38 +441,349 @@ def f5(data: bytes):
     return [(m.start(), m.end(), fit(m.end() - m.start(), [m.group("kn") + b"=", m.group("rest")], 1, "F5"))]
 
 
-# (edit, byte string present once it is applied, byte string the binary must have for the edit to apply)
-# A binary patched by an earlier version of this script gets just the missing edits.
+# --- Phase 2 (2026-12-02): in-process teammates nest; the lead reaches a nested teammate on 2.1.332+ ---
+# These edits rewrite the output of phase 1 (the edits above), so a binary patched by the first
+# version of this script is upgraded in place and a fresh one gets phase 1, then phase 2. Each keeps
+# the phase-1 signature of the region it rewrites.
+INPROC = b"Date.nTk"   # this teammate's own lead-verify key list minus its timestamp (pane teammates, 2.1.332+)
+TARGET = b"Date.nTv"   # where this approval goes (set per approval)
+ASKER = b"Date.nTq"    # who sent the last verified shutdown request (pane teammates, 2.1.332+)
+ROUTE = b"Date.nTr"    # inbox path -> inbox path whose signing key to use (signers, 2.1.332+)
+
+
+def _ids_free(names: list[bytes], local: list[bytes], what: str) -> None:
+    clash = set(names) & set(local)
+    if clash:
+        raise Moved(f"{what}: captured name(s) {sorted(clash)} clash with the new code's locals")
+
+
+# G1: the Agent tool gate goes (in-process teammates spawn teammates too); the same statement
+# stashes this process's agent name and its lead-verify key list.
+G1 = re.compile(
+    rb"if\(" + SELF + rb"=(?P<u0>" + J + rb")\(\)\?\.agentName," + J + rb"&&" + J + rb"&&!" + J + rb"\(\)\)throw " + J
+    + rb"\(\"subagent_launch\",\"subagent_nested_teammate\"\),new " + J + rb"\(\"" + re.escape(E1_MSG) + rb"\"\);"
+    + re.escape(MARKER) + rb" *\*/"
+)
+
+
+def g1(data: bytes):
+    (m,) = one(G1, data, "G1 Agent gate (phase-1 form)")
+    u0 = m.group("u0")
+    new = (SELF + b"=" + u0 + b"()?.agentName," + INPROC + b"=" + u0 + b'()?.leadVerifyKey?.replace(/^\\d+/,"");'
+           + MARKER)
+    return [(m.start(), m.end(), fit(m.end() - m.start(), [new, b"*/"], 1, "G1"))]
+
+
+# G2: the Agent tool prompt, in-process-teammate branch.
+G2_OLD = (b"`\n- The run_in_background and name parameters are not available in this context. Only synchronous "
+          b"subagents are supported.`")
+G2_NEW = (b"`\n- No run_in_background here. With name set, the agent joins your team as your own teammate: it "
+          b"reports to you.`")
+
+
+def g2(data: bytes):
+    if data.count(G2_OLD) != 1:
+        raise Moved(f"G2 in-process Agent prompt line: expected 1, found {data.count(G2_OLD)}")
+    s = data.index(G2_OLD)
+    return [(s, s + len(G2_OLD), fit(len(G2_OLD), [G2_NEW, b"/*", b"*/"], 2, "G2"))]
+
+
+# G3: the in-process spawner records spawnedBy (the spawning teammate's name, read from its
+# tool-use context) in the member entry and hands it to the runner as the initial message's sender.
+# Pays with its own debug log and spawn-failure error text; keeps the `[handleSpawnInProcess]`
+# tag, which teammate-cwd.py uses to find this spawner.
+G3 = re.compile(
+    rb"if\((?P<at>" + J + rb")\)(?P<tl>" + J + rb")\(`\[handleSpawnInProcess\] agent_type=\$\{(?P=at)\}, found=\$\{!!"
+    + J + rb"\}`\);return (?P<W>" + J + rb")\((?P<wa>" + J + rb"," + J + rb"),\{agentType:(?P=at),"
+    rb"(?P<mid>[^`]{0,1500}?)(?P=tl)\(`\[handleSpawnInProcess\] spawn failed: \$\{(?P<P>" + J + rb")\.error\}`\),"
+    rb"Error\(\"Failed to spawn in-process teammate\"\);(?P<cv>" + J + rb"\(\)," + J + rb"\(\{)identity:"
+)
+G3_CTX = re.compile(rb"\},(?P<n>" + J + rb")\.teammateColors,async\(")
+
+
+def g3(data: bytes):
+    (m,) = one(G3, data, "G3 in-process spawner ([handleSpawnInProcess] spawn failed)")
+    g = m.group
+    ctx = G3_CTX.search(g("mid"))
+    if not ctx:
+        raise Moved("G3: the spawner's context argument (<n>.teammateColors) not found")
+    who = ctx.group("n") + b".teammateContext?.agentName"
+    parts = [g("tl") + b'("[handleSpawnInProcess]");return ' + g("W") + b"(" + g("wa") + b",{spawnedBy:" + who
+             + b",agentType:" + g("at") + b"," + g("mid") + b"Error(`in-process spawn failed: ${" + g("P")
+             + b".error}`);" + g("cv") + b"initialFrom:" + who + b",", b"identity:"]
+    return [(m.start(), m.end(), fit(m.end() - m.start(), parts, 1, "G3"))]
+
+
+# G4: the pane-id update keeps a spawnedBy already in the entry when this process has no agent name.
+G4 = re.compile(rb"Object\.assign\((?P<y>" + J + rb"),(?P<r>" + J + rb"),\{spawnedBy:" + SELF + rb"\}\) *\}")
+
+
+def g4(data: bytes):
+    (m,) = one(G4, data, "G4 member pane-id update (phase-1 form)")
+    new = (b"Object.assign(" + m.group("y") + b"," + m.group("r") + b"," + SELF + b"&&{spawnedBy:" + SELF + b"})")
+    return [(m.start(), m.end(), fit(m.end() - m.start(), [new, b"}"], 1, "G4"))]
+
+
+# G5: where a shutdown approval goes. In-process teammates: to team-lead, whose process runs them
+# and cleans them up (phase 1 sent it to the spawner and left the spawner's name in Date.nTp for the
+# whole lead process). Pane teammates: to whoever sent the request (2.1.332+, Date.nTq), else to the
+# spawner. The spawner comes from the team config, read again 300 ms later when the first read
+# returns nothing (in tests about one approval in four found no entry, probably a read that
+# overlapped a write), and from the startup read (Date.nTp) when both fail. When the approval doesn't go to the spawner, the
+# spawner gets a plain message. Pays with the error a non-teammate gets when it tries to approve,
+# and the debug log.
+SPAWNER = b"Date.nTw"   # the approving teammate's spawner (set per approval)
+_G5_HEAD = (
+    rb"\"Only a teammate can approve a shutdown request(?:, and this session is not running as one\. Nothing was sent\. "
+    rb"To shut down a teammate, send that teammate a shutdown_request message\. The teammate is the one that approves "
+    rb"it)?\.\"(?P<b1>.{0,700}?let (?P<e>" + J + rb")=" + J + rb"\(\),(?P<g>" + J + rb")=" + J + rb"\(\),(?P<a>" + J
+    + rb")=" + J + rb"\(\)\|\|\"teammate\";)"
+)
+_G5_LK = (
+    rb"let (?P<y>" + J + rb"),(?P<k>" + J + rb");if\((?P=e)\)\{let (?P<R>" + J + rb")=await (?P<VE>" + J
+    + rb")\((?P=e),(?P<h>" + J + rb")\.storageV5\);if\((?P=R)&&(?P=g)\)\{let (?P<V>" + J + rb")=(?P=R)\.members\.find\(\((?P<ne>"
+    + J + rb")\)=>(?P=ne)\.agentId===(?P=g)\);"
+)
+_G5_TAIL = (
+    rb"(?P<mid1>let " + J + rb"=" + J + rb"\(\{requestId:" + J + rb",from:(?P=a),paneId:(?P=y),backendType:(?P=k)"
+    rb"(?:,[^{}]{0,40})?\}\)," + J + rb"=await (?P<MM>" + J + rb")\()(?:" + PARENT + rb"|" + TARGET + rb")\|\|(?P<bl>" + J
+    + rb")(?P<mid2>,\{from:(?P=a),text:" + J + rb"\(" + J + rb"\),timestamp:(?P<ts>[^,]{1,40}),color:" + J
+    + rb"\(\)\},(?P=e),(?P=h)\.storageV5\)," + J + rb"=" + J + rb"===void 0\?)"
+    rb"\"The confirmation could not be written\.\":\"Sent confirmation\.\" *"
+)
+G5 = re.compile(  # phase-1 form
+    _G5_HEAD + J + rb"\(`\[SendMessageTool\] handleShutdownApproval: teamName=\$\{(?P=e)\}, agentId=\$\{(?P=g)\}, "
+    rb"agentName=\$\{(?P=a)\}`\);" + _G5_LK + rb"if\((?P=V)\)(?P=y)=(?P=V)\.tmuxPaneId,(?P=k)=(?P=V)\.backendType,"
+    + PARENT + rb"=(?P=V)\.spawnedBy\}\}" + _G5_TAIL.replace(rb"(?:" + PARENT + rb"|" + TARGET + rb")", PARENT),
+    re.S,
+)
+G5_EARLY = re.compile(  # a development form that went live briefly on 2026-12-02
+    _G5_HEAD + TARGET + rb"=[^;]{1,60};" + _G5_LK + rb"if\((?P=V)\)[^;]{1,500}?\}\}" + _G5_TAIL.replace(
+        rb"(?:" + PARENT + rb"|" + TARGET + rb")", TARGET),
+    re.S,
+)
+
+
+def g5(data: bytes):
+    ms = list(G5.finditer(data)) or list(G5_EARLY.finditer(data))
+    if len(ms) != 1:
+        raise Moved(f"G5 shutdown approval (handleShutdownApproval, phase-1 form): expected 1 match, found {len(ms)}")
+    m = ms[0]
+    g = m.group
+    V, k, bl, a, e, h = g("V"), g("k"), g("bl"), g("a"), g("e"), g("h")
+    rv = b"r$"
+    _ids_free([g("VE"), e, h], [rv], "G5")
+    read = b"await " + g("VE") + b"(" + e + b"," + h + b".storageV5)"
+    parts = [b'"Only a teammate can approve."' + g("b1") + SPAWNER + b"=" + PARENT + b";let " + g("y")
+             + b"," + k + b";if(" + e + b"){let " + g("R") + b"=" + read + b"||await new Promise(" + rv + b"=>setTimeout("
+             + rv + b",300)).then(()=>" + read[len(b"await "):] + b");if(" + g("R") + b"&&" + g("g") + b"){let " + V + b"="
+             + g("R") + b".members.find((" + g("ne") + b")=>" + g("ne") + b".agentId===" + g("g") + b");if(" + V + b")"
+             + g("y") + b"=" + V + b".tmuxPaneId," + k + b"=" + V + b".backendType," + SPAWNER + b"=" + V + b".spawnedBy}}"
+             + TARGET + b"=" + k + b'=="in-process"?' + bl + b":" + ASKER + b"||(" + PARENT + b"=" + SPAWNER + b")||" + bl
+             + b";" + SPAWNER + b"&&" + SPAWNER + b"!=" + TARGET + b"&&await " + g("MM") + b"(" + SPAWNER + b",{from:" + a
+             + b',text:"I have shut down.",timestamp:' + g("ts") + b"}," + e + b"," + h + b".storageV5);" + g("mid1")
+             + TARGET + b"||" + bl + g("mid2") + b'"The confirmation could not be written.":"Sent confirmation."', b""]
+    return [(m.start(), m.end(), fit(m.end() - m.start(), parts, 1, "G5"))]
+
+
+# G9: a shutdown rejection goes to whoever sent the request (2.1.332+), like the approval (G5).
+G9 = re.compile(rb"(?P<pre>await " + J + rb"\()" + PARENT + rb"\|\|(?P<rest>" + J + rb",\{from:" + J + rb",text:" + J
+                + rb"\(" + J + rb"\),timestamp:new Date\(\)\.toISOString\(\),color:" + J + rb"\(\)\}," + J + rb"," + J
+                + rb"\.storageV5\)===void 0\)return\{data:\{success:!1,message:\"Failed to write the shutdown rejection "
+                rb"\\u2014 nothing was sent\. Try again\.\") *")
+
+
+def g9(data: bytes):
+    (m,) = one(G9, data, "G9 shutdown rejection (phase-1 form)")
+    parts = [m.group("pre") + ASKER + b"||" + PARENT + b"||" + m.group("rest"), b""]
+    return [(m.start(), m.end(), fit(m.end() - m.start(), parts, 1, "G9"))]
+
+
+# Z3: when the poller processes a shutdown approval from a member that isn't in this session's
+# roster, it still removes it from the team config (by name). The lead gets one from a nested
+# teammate it asked to shut down itself (2.1.332+); the approval has passed the lead's
+# request check by then. Moves the roster-membership return below the removal; same bytes.
+Z3 = re.compile(
+    rb"if\(!(?P<oe>" + J + rb")\)return;(?P<rm>let (?P<te>" + J + rb")=" + J + rb"\.teamContext\?\.teamName;if\((?P=te)\)"
+    rb"await (?P<rk>" + J + rb")\((?P=te),\{agentId:(?P=oe),name:" + J + rb"\}," + J + rb"\);)(?=let\{notificationMessage:)"
+)
+
+
+def z3(data: bytes):
+    (m,) = one(Z3, data, "Z3 poller member removal on shutdown (notificationMessage)")
+    return [(m.start(), m.end(), m.group("rm") + b"if(!" + m.group("oe") + b")return;")]
+
+
+# --- 2.1.332+ only: lead-signed teammate messages reach nested teammates ---
+# A spawner passes its teammate a list of verify keys: the key it generated for that teammate,
+# then its own list. A teammate trusts a signature by any key in its list, so whoever holds a
+# key for an ancestor (the lead holds one for each of its own teammates) can sign for it; a
+# signer that holds no key for the recipient signs with its key for the nearest ancestor that it
+# holds one for, found through the team config's spawnedBy. Private keys stay in memory.
+
+# G6: the key-list parser takes the first key (stock: the whole string must be one key).
+_KEY_CLASS = b"([\\" + b"w-]+)"  # the JS regex's key class, split so lint_patches.py doesn't take it for a Python regex
+G6_OLD = b"=/^(\\d+)\\." + _KEY_CLASS + b"$/;"
+G6_NEW = b"=/^(\\d+)\\." + _KEY_CLASS + b"/ ;"
+
+
+def g6(data: bytes):
+    if data.count(G6_OLD) != 1:
+        raise Moved(f"G6 lead-verify key regex: expected 1, found {data.count(G6_OLD)}")
+    s = data.index(G6_OLD)
+    return [(s, s + len(G6_OLD), G6_NEW)]
+
+
+# G7: (a) a spawner appends its own key list to the key it generates for a teammate; (b) the signer
+# looks the recipient's inbox up in Date.nTr first; (c) the verifier accepts a signature by any key
+# in the list. Pays with the key-generation error text (phase 1 already shortened it).
+G7 = re.compile(
+    re.escape(F12_ERR) + rb" *"
+    rb"(?P<s1>,\{cause:" + J + rb"\}\)\}(?P<Br>" + J + rb")\(\)\.mailbox\.leadEntryKeys\.set\((?P<Ee>" + J + rb")\(" + J
+    + rb"\)," + J + rb"\.privateKey\);let (?P<o>" + J + rb")=" + J + rb"\.publicKey\.export\(\{format:\"der\",type:\"spki\"\}\)"
+    rb"\.toString\(\"base64url\"\);return`\$\{Date\.now\(\)\}\.\$\{(?P=o)\})`\}"
+    rb"(?P<s2>function " + J + rb"\(" + J + rb"\)\{(?P=Br)\(\)\.mailbox\.leadEntryKeys\.delete\((?P=Ee)\(" + J + rb"\)\)\}"
+    rb"function (?P<dTl>" + J + rb")\((?P<dp>" + J + rb")\)\{return (?P=Br)\(\)\.mailbox\.leadEntryKeys\.has\((?P=Ee)\((?P=dp)\)\)\}"
+    rb"function " + J + rb"\((?P<de>" + J + rb"),(?P<dn>" + J + rb")\)\{let " + J + rb"=typeof (?P=de)===\"string\"&&\((?P<R1r>"
+    + J + rb")\.has\((?P=dn)\.from\)\|\|(?P=dn)\.from==" + SELF + rb"\)\?(?P=Br)\(\)\.mailbox\.leadEntryKeys\.get\()"
+    rb"(?P=Ee)\((?P=de)\)"
+    rb"(?P<s3>\):void 0;return " + J + rb"&&" + J + rb"\(null," + J + rb"\((?P=dn)\)," + J + rb"\)\.toString\(\"base64url\"\)\}"
+    rb".{0,600}?)"
+    rb"function (?P<lt>" + J + rb")\((?P<le>" + J + rb"),(?P<ln>" + J + rb")\)\{let (?P<lo>" + J + rb")=(?P<en>" + J
+    + rb")\((?P=le)\);if\((?P=lo)===void 0\|\|typeof (?P=ln)\.lead_sig!==\"string\"\)return!1;try\{return (?P<Jt>" + J
+    + rb")\(null,(?P<ot>" + J + rb")\((?P=ln)\),(?P=lo),Buffer\.from\((?P=ln)\.lead_sig,\"base64url\"\)\)\}catch\{return!1\}\}",
+    re.S,
+)
+G7_ERR = b'"Could not create a teammate signing key."'
+
+
+def g7(data: bytes):
+    (m,) = one(G7, data, "G7 lead-entry keys (phase-1 form of the signing-key error)")
+    g = m.group
+    kv = b"k$"
+    _ids_free([g("Jt"), g("ot"), g("ln"), g("en")], [kv], "G7")
+    ee, de = g("Ee"), g("de")
+    new_lt = (b"function " + g("lt") + b"(" + g("le") + b"," + g("ln") + b"){return typeof " + g("ln")
+              + b'.lead_sig=="string"&&' + g("le") + b'.split(".").slice(1).some(' + kv + b"=>{try{return " + g("Jt")
+              + b"(null," + g("ot") + b"(" + g("ln") + b")," + g("en") + b'("0."+' + kv + b"),Buffer.from(" + g("ln")
+              + b'.lead_sig,"base64url"))}catch{}})}')
+    parts = [G7_ERR, g("s1") + b"${" + INPROC + b'||""}`}' + g("s2") + ROUTE + b"?.[" + ee + b"(" + de + b")]||" + ee
+             + b"(" + de + b")" + g("s3") + new_lt]
+    return [(m.start(), m.end(), fit(m.end() - m.start(), parts, 1, "G7"))]
+
+
+# G8: before a write that the signer would sign but holds no key for, the mailbox writer walks
+# spawnedBy in the team config up to a member it holds a key for and records the route in
+# Date.nTr. Pays with its own log and schema-refusal texts.
+G8 = re.compile(
+    rb"async function (?P<MM>" + J + rb")\((?P<e>" + J + rb"),(?P<n>" + J + rb"),(?P<o>" + J + rb"),(?P<a>" + J + rb")\)\{"
+    rb"if\(await (?P<Rt>" + J + rb")\((?P=o)\)\)\{" + J + rb"\(`\[TeammateMailbox\] writeToMailbox: nothing written to "
+    rb"\"\$\{(?P=e)\}\": team \"\$\{(?P=o)\|\|" + J + rb"\(\)\}\" was deleted \(its config\.json is gone\)`\);return\}"
+    rb"(?P<sp>let (?P<f>" + J + rb")=" + J + rb"\(\)\.safeParse\((?P=n)\);if\(!(?P=f)\.success\)\{let (?P<w>" + J + rb")=" + J
+    + rb"\((?P=n),(?P=f)\.error\.issues\);)(?P<t>" + J + rb")\(`\[TeammateMailbox\] writeToMailbox: refusing schema-invalid "
+    rb"message for \$\{(?P=e)\} \(\$\{(?P=w)\}\)`,\{level:\"warn\"\}\),(?P<i>" + J + rb")\(typeof " + J
+    + rb"\((?P=n),\"text\"\)!==\"string\"\?new (?P<T>" + J + rb")\(`\[TeammateMailbox\] refused mailbox write \(\$\{(?P=w)\}\)`,"
+    rb"\"TeammateMailbox: refused mailbox write with non-string text\"\):new (?P=T)\(`\[TeammateMailbox\] refused mailbox "
+    rb"write \(\$\{(?P=w)\}\)`,\"TeammateMailbox: refused mailbox write failing schema validation\"\)\);return\}"
+)
+# Module-local names the route walk calls, each found by a stable string next to it.
+NAMES = {
+    "nL": re.compile(rb"function (?P<v>" + J + rb")\(" + J + rb"," + J + rb"\)\{let " + J + rb"=" + J + rb"\|\|" + J
+                     + rb"\(\)\|\|\"default\"," + J + rb"=" + J + rb"\(" + J + rb"\)," + J + rb"=" + J + rb"\(" + J + rb"\),"
+                     + J + rb"=(?P<Re>" + J + rb")\(" + J + rb"\(\)," + J + rb",\"inboxes\"\)"),
+    "Xn": re.compile(rb"else " + J + rb"=await (?P<v>" + J + rb")\(\)\.read\(" + J + rb"\);let\{valid:" + J
+                     + rb",droppedCount:" + J + rb"\}="),
+}
+
+
+def _name(data: bytes, key: str, group: str = "v") -> bytes:
+    ms = list(NAMES[key].finditer(data))
+    if len(ms) != 1:
+        raise Moved(f"G8: expected 1 definition site for {key}, found {len(ms)}")
+    return ms[0].group(group)
+
+
+def g8(data: bytes):
+    (m,) = one(G8, data, "G8 mailbox writer head (writeToMailbox: nothing written to)")
+    (k,) = one(G7_KEYS, data, "G8 lead-entry key functions")
+    g = m.group
+    nL, Re, Xn = _name(data, "nL"), _name(data, "nL", "Re"), _name(data, "Xn")
+    R1r, dTl, Ee = k.group("R1r"), k.group("dTl"), k.group("Ee")
+    x, c, j, mm = b"x$", b"c$", b"j$", b"m$"
+    _ids_free([nL, Re, Xn, R1r, dTl, Ee, g("e"), g("n"), g("o")], [x, c, j, mm], "G8")
+    e, n, o = g("e"), g("n"), g("o")
+    walk = (b"if(" + R1r + b".has(" + n + b".from)||" + n + b".from==" + SELF + b"){let " + x + b"=" + e + b"," + c
+            + b";try{for(let " + j + b"=9;" + x + b"&&" + j + b"--&&!" + dTl + b"(" + nL + b"(" + x + b"," + o + b"));)"
+            + x + b"=(" + c + b"||=JSON.parse(await " + Xn + b"().read(" + Re + b"(" + nL + b"(" + e + b"," + o
+            + b'),"../../config.json"))).members).find(' + mm + b"=>" + mm + b".name==" + x + b")?.spawnedBy}catch{"
+            + x + b"=0}(" + ROUTE + b"||={})[" + Ee + b"(" + nL + b"(" + e + b"," + o + b"))]=" + x + b"&&" + Ee + b"("
+            + nL + b"(" + x + b"," + o + b"))}")
+    parts = [b"async function " + g("MM") + b"(" + e + b"," + n + b"," + o + b"," + g("a") + b"){if(await " + g("Rt")
+             + b"(" + o + b"))return;" + g("sp") + g("t") + b"(`[TeammateMailbox] refused mailbox write for ${" + e
+             + b"} (${" + g("w") + b"})`),", b"" + g("i") + b"(new " + g("T") + b"(`[TeammateMailbox] refused mailbox write (${"
+             + g("w") + b"})`,\"TeammateMailbox: refused mailbox write\"));return}" + walk]
+    return [(m.start(), m.end(), fit(m.end() - m.start(), parts, 1, "G8"))]
+
+
+# The lead-entry key functions after G7 (the names G8 needs).
+G7_KEYS = re.compile(
+    rb"function (?P<dTl>" + J + rb")\((?P<dp>" + J + rb")\)\{return " + J + rb"\(\)\.mailbox\.leadEntryKeys\.has\((?P<Ee>"
+    + J + rb")\((?P=dp)\)\)\}function " + J + rb"\((?P<de>" + J + rb"),(?P<dn>" + J + rb")\)\{let " + J + rb"=typeof (?P=de)"
+    rb"===\"string\"&&\((?P<R1r>" + J + rb")\.has\("
+)
+
+
+# Z1: a pane teammate records who sent the shutdown request it verified (the approval goes back
+# there, G5). Pays with the poller's team_permission_update drop log.
+Z1 = re.compile(
+    rb"(?P<head>else if\((?P<Dn>" + J + rb")\)\{if\(" + J + rb"\(\)\?\.leadVerifyKey!==void 0&&" + J + rb"\.get\((?P<Go>"
+    + J + rb")\)===\"verified\"\)" + J + rb"\((?P=Dn)\.requestId," + J + rb",!0\))(?P<mid>;" + J + rb"\.push\((?P=Go)\)\}"
+    rb"else if\(" + J + rb"\)" + J + rb"\.push\((?P=Go)\);else if\(" + J + rb"\((?P=Go)\.text\)\)" + J + rb"\()"
+    rb"\"\[InboxPoller\] Dropping team_permission_update message: permission rules are never accepted from the inbox\""
+)
+
+
+def z1(data: bytes):
+    (m,) = one(Z1, data, "Z1 poller shutdown-request registration (Dropping team_permission_update message)")
+    parts = [m.group("head") + b"," + ASKER + b"=" + m.group("Go") + b".from" + m.group("mid")
+             + b'"[InboxPoller] Dropping team_permission_update message"', b""]
+    return [(m.start(), m.end(), fit(m.end() - m.start(), parts, 1, "Z1"))]
+
+
+# (edit, byte string or regex present once it is applied, byte string the binary must have for the edit to apply)
 EDITS = (
     (e1, MARKER, None), (e2, E2_NEW, None), (e3, b"{spawnedBy:" + SELF + b"})", None),
-    (e4, b"{from:" + SELF + b"||", None), (e5, b"=" + PARENT + b"||", None), (e6, b"(" + PARENT + b"||", None),
+    (e4, b"{from:" + SELF + b"||", None),
+    (e5, b'"The confirmation could not be written.":"Sent confirmation."', None),
+    (e6, b'"Failed to write the shutdown rejection \\u2014 nothing was sent. Try again."', None),
     (e7, b"(`[Reconnection] team ctx ", None), (e8, re.compile(rb"\.length>0&&!!" + J + rb"\.teamContext *\)\{(?=" + J + rb"\(`\[InboxPoller\] Found \$\{" + J + rb"\.length\} shutdown approval)"), None), (e9, b"return " + SELF + b"&&", None),
     (e10, b"||!" + SELF + b"&&", None), (e11, b"failed idle notification not sent: ", None),
     (e12, b".to!=" + PARENT + b")return", None),
     (f12, b".from==" + PARENT + b")||", LEAD_VERIFY), (f3, b"'s spawner can shut it down. Nothing sent.`", LEAD_VERIFY),
     (f5, re.compile(J + rb"= {20,}(?P<yo>" + J + rb")\?\.from===" + J + rb"\.from\?(?P=yo):null"), LEAD_VERIFY),
 )
+EDITS2 = (
+    (g1, INPROC + b"=", None), (g2, G2_NEW, None),
+    (g3, re.compile(rb"\{spawnedBy:" + J + rb"\.teammateContext\?\.agentName,agentType:"), None),
+    (g4, b"," + SELF + b"&&{spawnedBy:", None), (g5, b"=" + SPAWNER + b")||", None),
+    (g9, b"(" + ASKER + b"||" + PARENT + b"||", None),
+    (z3, re.compile(rb"\);if\(!" + J + rb"\)return;let\{notificationMessage:"), None),
+    (g6, G6_NEW, LEAD_VERIFY), (g7, b'.split(".").slice(1).some(', LEAD_VERIFY),
+    (g8, b"(" + ROUTE + b"||={})[", LEAD_VERIFY), (z1, b"," + ASKER + b"=", LEAD_VERIFY),
+)
+PHASES = (EDITS, EDITS2)
 
 
 def _applied(data: bytes, sig) -> bool:
     return sig in data if isinstance(sig, bytes) else sig.search(data) is not None
 
 
-def missing(data: bytes) -> list:
-    return [fn for fn, sig, needs in EDITS
+def missing(data: bytes, edits=None) -> list:
+    return [fn for es in ((edits,) if edits is not None else PHASES) for fn, sig, needs in es
             if (needs is None or needs in data) and not _applied(data, sig)]
 
 
-def build(data: bytes) -> bytes:
-    todo = missing(data)
-    if MARKER not in data:
-        for stash in (SELF, PARENT):
-            if stash in data:
-                raise Moved(f"{stash!r} already occurs in the stock binary; pick another stash name")
-        # A signature already present in stock would make that edit look applied and skip it.
-        for fn, sig, needs in EDITS:
-            if (needs is None or needs in data) and _applied(data, sig):
-                raise Moved(f"{fn.__name__}: its applied-signature already occurs in the stock binary")
+def _apply(data: bytes, todo: list) -> bytes:
     spans = []
     for fn in todo:
         spans += fn(data)
@@ -450,6 +797,28 @@ def build(data: bytes) -> bytes:
         out[s:e] = new
     assert len(out) == len(data)
     return bytes(out)
+
+
+def build(data: bytes) -> bytes:
+    if MARKER not in data:
+        for stash in (SELF, PARENT, INPROC, TARGET, ASKER, ROUTE, SPAWNER):
+            if stash in data:
+                raise Moved(f"{stash!r} already occurs in the stock binary; pick another stash name")
+        # A signature already present in stock would make that edit look applied and skip it.
+        for es in PHASES:
+            for fn, sig, needs in es:
+                if (needs is None or needs in data) and _applied(data, sig):
+                    raise Moved(f"{fn.__name__}: its applied-signature already occurs in the stock binary")
+    fresh = MARKER not in data
+    for es in PHASES:  # phase 2 rewrites phase 1's output
+        todo = missing(data, es)
+        if fresh and es is EDITS2:
+            # A phase-2 signature that phase 1's output already contains would skip that edit.
+            for fn, sig, needs in es:
+                if (needs is None or needs in data) and fn not in todo:
+                    raise Moved(f"{fn.__name__}: its applied-signature occurs in phase 1's output")
+        data = _apply(data, todo)
+    return data
 
 
 def fail(msg: str) -> int:
@@ -472,7 +841,8 @@ def main() -> int:
         return fail(
             f"{e}. Re-investigate from the stable strings 'subagent_nested_teammate', "
             f"'subagent_teammate_prompt_write_failed', 'Sent confirmation to team-lead', "
-            f"'shutdown approval(s)', 'cleanupSessionTeams' and 'Computed initial team context'."
+            f"'shutdown approval(s)', 'cleanupSessionTeams', 'Computed initial team context', "
+            f"'handleSpawnInProcess', 'handleShutdownApproval' and 'claude-team-lead-entry-v1'."
         )
 
     def _verify(written: bytes) -> None:

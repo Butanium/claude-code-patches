@@ -65,7 +65,8 @@ schema check read one trivial `-p` turn.
 |---|---|---|
 | monitor-undefer, sendmessage-undefer, taskstop-undefer | the tool is in the first request's `tools` (a tool that stays deferred on every binary guards against tool search being off) | all |
 | teammate-cwd | Agent's schema offers `cwd`, and a lead asked to call Agent with `name` + `cwd` gets a teammate pane whose shell sits in that directory (stock: the lead's directory) | tmux (psmux >= 3.3.8 on Windows) |
-| nested-teammates | mock API, interactive lead: a teammate spawns a teammate whose first message comes from it and whose config entry says `spawnedBy`, shuts it down (pane closed, roster entry gone, spawner told), then spawns another and is shut down itself; its exit closes the other one (stock: the spawn is refused) | tmux |
+| nested-teammates | mock API, interactive lead: a pane teammate spawns a teammate whose first message comes from it and whose config entry says `spawnedBy`, shuts it down (pane closed, roster entry gone, spawner told), spawns two more; the lead messages one of them and shuts it down directly (on 2.1.332+ both need a signature the grandchild trusts); the lead shuts the spawner down and its exit closes the last one (stock: the spawn is refused) | tmux |
+| nested-teammates-inprocess | same idea with `--teammate-mode in-process` (the desktop app's mode): an in-process teammate spawns a teammate (first message from it, `spawnedBy` in config), shuts it down and hears so from it; the lead messages and shuts down another of its teammates (stock and the first version of the patch: the spawn is refused) | tmux |
 | monitor-persistent | Monitor with `persistent: true` arms a watch with no deadline | all |
 | sleep-guard-off | `sleep 26; echo …` runs instead of "Blocked: sleep 26" | all with Bash |
 | auto-background | `sleep 8; …` with a 3 s timeout is backgrounded, not killed with exit 143 | all with Bash |
