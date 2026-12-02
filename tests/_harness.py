@@ -575,6 +575,10 @@ class MockMessagesAPI:
                 if not self.path.split("?")[0].endswith("/v1/messages"):
                     return self._send(200, "application/json", b"{}")
                 blocks = mock.reply(body)
+                # `{"http_error": 400, "error": {...}}` answers with an API error instead of a message.
+                if isinstance(blocks, dict) and "http_error" in blocks:
+                    err = {"type": "error", "error": blocks["error"], "request_id": "req_mock"}
+                    return self._send(blocks["http_error"], "application/json", json.dumps(err).encode())
                 if body.get("stream"):
                     return self._send(200, "text/event-stream", sse_message(blocks))
                 msg = {"id": _mock_message_id(), "type": "message", "role": "assistant", "model": "claude-mock",

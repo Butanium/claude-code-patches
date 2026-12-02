@@ -1,8 +1,9 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-// Two things for the main loop of a session:
+// Three things for the main loop of a session:
 // - a one-line notice when its context passes 300k / 500k / 700k / 900k tokens;
-// - three tools the model calls to shorten its own context: compact, clear_with_handoff, hop.
+// - three tools the model calls to shorten its own context: compact, clear_with_handoff, hop;
+// - one compaction when a turn ends with "Prompt is too long", where the model cannot call a tool.
 //
 // Everything the model reads from this mod is a transcript row (an appended row, a submitted
 // prompt, a tool result), so a resumed or forked process rebuilds the parent's request and
@@ -139,7 +140,8 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
 // ---------------------------------------------------------------- state
 
 type Pending =
-  | { kind: 'compact'; instructions?: string; then?: string }
+  // `rescue`: armed by the mod itself for a turn that ended past the window.
+  | { kind: 'compact'; instructions?: string; then?: string; rescue?: true }
   | { kind: 'clear'; handoffPath: string; note?: string }
   | { kind: 'hop'; sessionId: string; rest: boolean; welcome?: string }
 
@@ -163,6 +165,12 @@ let cancelNote: string | undefined
 let switching = false
 let dropped: string[] = []
 let firing = false
+// The text the running main-loop turn started with, handed back after a rescue: the engine drops
+// the prompt of a turn that failed past the window, so a wake would be lost.
+let turnInput = ''
+// A rescue ran and no turn has ended within the window since: no second one, as a compaction
+// that did not bring the request under the window would repeat at every wake.
+let rescued = false
 const announcedBySession = new Map<string, number>()
 let pruned = false
 
@@ -262,6 +270,7 @@ async function stepDone($: EngineInterface): Promise<void> {
 const label = (p: Pending) => (p.kind === 'clear' ? 'clear' : p.kind)
 
 function cancelText(p: Pending, why: string): string {
+  if (p.kind === 'compact' && p.rescue) return `[${NAME}] The compaction this mod armed after "Prompt is too long" was withdrawn: ${why}.`
   const redo =
     p.kind === 'hop'
       ? 'run `ctxplan apply` again and call the tool again'
@@ -295,28 +304,48 @@ function releaseDropped($: EngineInterface): void {
 
 async function runCompact($: EngineInterface, p: Extract<Pending, { kind: 'compact' }>): Promise<void> {
   const then = p.then?.trim() || 'Continue what you were doing.'
+  const what = p.rescue ? 'The compaction this mod ran' : 'The compaction you asked for'
+  if (p.rescue) rescued = true
   try {
     let sizes = ''
     if (isInteractive) {
       const r = await $.session.compact(p.instructions ? { instructions: p.instructions } : undefined)
       if (r.skip !== undefined) {
-        await submit($, `[${NAME}] The compaction you asked for did not run: ${r.skip}. ${then}`)
+        await submit($, `[${NAME}] ${what} did not run: ${r.skip}. ${then}`)
         return
       }
       if (r.tokensBefore !== undefined && r.tokensAfter !== undefined) sizes = ` (${fmt(r.tokensBefore)} to ${fmt(r.tokensAfter)} tokens)`
     } else {
       await $.command.run({ command: 'compact', args: p.instructions ?? '' })
     }
-    $.ui.log(`${NAME}: compacted at the model's request${sizes}`)
-    await submit($, `[${NAME}] The compaction you asked for is done${sizes}. ${then}`)
+    $.ui.log(`${NAME}: compacted ${p.rescue ? 'past the window' : "at the model's request"}${sizes}`)
+    await submit($, `[${NAME}] ${what} is done${sizes}. ${then}`)
   } catch (err) {
     // Another turn got in first: keep the request for the next turn end.
     if (turnRunning) {
       pending = p
       return
     }
-    await submit($, `[${NAME}] The compaction you asked for failed: ${errText(err)}. ${then}`)
+    // Past the window, a prompt would only fail again.
+    if (p.rescue) {
+      $.ui.log(`${NAME}: the compaction past the window failed: ${errText(err)}`)
+      return
+    }
+    await submit($, `[${NAME}] ${what} failed: ${errText(err)}. ${then}`)
   }
+}
+
+// The turn's last row is the engine's answer to the API's context-limit error.
+async function endedPastWindow($: EngineInterface): Promise<boolean> {
+  const last = (await $.session.messages()).at(-1)
+  return last?.role === 'assistant' && /^Prompt is too long/i.test(last.text.trim())
+}
+
+function rescueThen(input: string): string {
+  const quoted = input.trim()
+    ? ` The turn that failed started with this input, which the summary may not hold:\n\n${input.trim()}\n\n`
+    : ' '
+  return `Your context went past the window: the last request failed with "Prompt is too long", so this mod compacted the conversation.${quoted}Continue what you were doing.`
 }
 
 async function runSwitch($: EngineInterface, p: Extract<Pending, { kind: 'clear' | 'hop' }>): Promise<void> {
@@ -516,6 +545,7 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       turnRunning = true
       turnStartedAt = Date.now()
+      turnInput = e.text
       // A turn that starts while a clear or hop waits for the turn end: something else got in.
       if (pending && pending.kind !== 'compact') cancel($, arrivals[0]?.what ?? 'another turn started')
       expected = undefined
@@ -596,6 +626,15 @@ export const register: Register = on => {
       arrivals = []
       cancelNote = undefined
       return done
+    }
+    if (e.reason !== 'error') rescued = false
+    else if (!pending && toolsIn(env).includes(TOOLS.compact) && (await endedPastWindow($))) {
+      if (rescued) $.ui.log(`${NAME}: still past the window after its compaction; not compacting again`)
+      else {
+        $.ui.log(`${NAME}: the turn ended past the window; compacting`)
+        pending = { kind: 'compact', then: rescueThen(turnInput), rescue: true }
+        arrivals = []
+      }
     }
     // Not awaited, and not in this hook: a turn-end hook that waits delays the next turn.
     if (pending || cancelNote !== undefined) $.clock.after(200, () => void afterTurn($))

@@ -1,6 +1,7 @@
 # context-info (Claude Mod)
 
-Tells the agent how big its context is getting, and lets it shorten the context by itself.
+Tells the agent how big its context is getting, lets it shorten the context by itself, and
+compacts once for it when a turn ends past the window.
 
 Stock Claude Code tells the model nothing about its context size, and only a person can type
 `/compact`, `/clear` or `/resume`. A session with automatic compaction off then grows until a
@@ -58,6 +59,31 @@ unless `force` is true.
 While this mod has an action armed at a turn end, it vetoes compactions asked by other mods
 (session-autocompact fires at the same moment).
 
+## Past the window
+
+A turn that ends with "Prompt is too long" (the API's context-limit error, or the CLI's own
+"Context limit reached" block before sending) leaves the model unable to call any tool, and every
+later wake fails the same way. The mod then compacts once, 200 ms after that turn, and prompts the
+model with the input the failed turn started with: the engine drops that prompt, so a wake would
+be lost. If the session is still past the window after this compaction, nothing more happens until
+a turn ends normally. Terminal, desktop app and Remote Control sessions only, as for `compact`.
+
+## Clear, hop and the rest of the session
+
+- Background tasks keep running across a clear, and their notifications reach the new
+  conversation after the handoff prompt (probed with jobs ending 1 to 4 s after the turn).
+- The switch itself takes about 0.1 s. A prompt the engine submits in it (typed, a task
+  notification, a team message) is dropped and submitted again in the new conversation as the
+  person's (the engine also leaves a typed one in the prompt box as a draft). Seen for typed
+  prompts; for notifications and team messages it follows from the code, as none arrived inside
+  the window in the probes.
+- `/goal`: a hop keeps the goal (resume restores it from the successor's transcript, a ctxplan
+  successor's too); a clear drops it. This rarely matters: an armed action waits for the turn's
+  real end, which with a goal set comes when its check finds the condition met, which clears the
+  goal. A goal outlives such a turn end only when its check failed, and then a clear loses it.
+  While the check says "not met", the model goes on, and its next tool call cancels a clear or
+  hop as usual.
+
 ## Where it works
 
 | session | notices | compact | clear | hop |
@@ -90,7 +116,10 @@ without the mod cannot offer a mod tool its parent had loaded, so its `tools` di
   sizes. Phases: `notice`, `compact`, `compact_wait`, `cancel_tool`, `cancel_prompt`, `clear`,
   `hop`, `hop_ctxplan` (the real path: `ctxplan apply` in the turn, then the tool, unforced), `goal` (a Stop hook blocks the turn end once), `headless` (`-p`, and a stream-json host
   with the desktop app's or Remote Control's environment; `--host-binaries` adds the desktop
-  app's CLI build), `team` (a lead and a pane teammate clear and hop, then exchange messages).
+  app's CLI build), `team` (a lead and a pane teammate clear and hop, then exchange messages),
+  `goal_real` (a real `/goal` across a clear, a forced hop and a ctxplan hop), `past_window`
+  (the mock answers the context-limit error), `switch_arrivals` (background jobs finishing
+  around a clear; prints where each notification landed, no checks).
   `--beside midturn-team-messages,session-autocompact,prompt-queue` loads other mods with it;
   `--permission-mode acceptEdits` runs without skipping permissions. After notices, compactions
   and clears it forks the session with and without the mod and diffs the fork's first request
@@ -102,13 +131,11 @@ without the mod cannot offer a mod tool its parent had loaded, so its `tools` di
 Results on 2.1.321 (and the desktop app's 2.1.332 for `headless`), 2026-12-01: every probe
 check passes, alone and beside the three mods above, and `test_live.py` passes (forks after a
 tool load read 56.7k tokens from cache and wrote 1.7k, with and without the mod).
+2026-12-02, 2.1.321, after the past-the-window change: `goal_real` and `past_window` pass, the
+default phases plus `compact_wait`, `goal` and `hop_ctxplan` pass (40 checks), `test_live.py` passes.
 
 ## Not covered
 
-- Whether a `/goal` set in the session survives a clear or a hop (untested).
-
 - Hop in the desktop app and in Remote Control sessions.
-- A session already past its window: the model cannot call a tool there.
-- Task notifications and team messages that arrive in the half second of a clear or hop are
-  not held; a prompt typed in that window is dropped and submitted again in the new
-  conversation (the engine also leaves it in the prompt box as a draft).
+- A compaction past the window whose summariser request is itself over the window (the mock
+  answers it); it fails, is logged, and no prompt follows.

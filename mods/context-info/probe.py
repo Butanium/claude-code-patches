@@ -83,6 +83,8 @@ def text(s):
 # request whose last tool result is the tool_use id `toolu_<name>_<k-1>`.
 def script(name, last):
     arg = (re.findall(r"arg=([\w/.\-]+)", last) or [""])[-1]
+    delay = (re.findall(r"delay=([\d.]+)", last) or ["1"])[-1]
+    tag = (re.findall(r"tag=(\w+)", last) or ["x"])[-1]
     S = {
         "N1": [lambda: [bash("toolu_N1_0", "echo a1")], lambda: [bash("toolu_N1_1", "echo a2")], lambda: text("n1-done")],
         "N2": [lambda: text("n2-done")],
@@ -121,6 +123,11 @@ def script(name, last):
         "P1": [lambda: [{"type": "tool_use", "id": "toolu_P1_0", "name": "Agent", "input": {"name": "mate", "description": "probe teammate", "prompt": "MATE-PROMPT: reply ok and stop."}}],
                lambda: text("p1-spawned")],
         "M1": [lambda: [tu("toolu_M1_0", T + "clear_with_handoff", handoff_path=arg, note="MATE-NOTE")], lambda: text("m1-ending")],
+        # a background job that finishes `d` seconds after it starts, around the clear armed next
+        "A1": [lambda: [tu("toolu_A1_0", "Bash", command=f"sleep {delay}; echo NOTIF-{tag}", description=f"NOTIF-{tag}", run_in_background=True)],
+               lambda: [search("toolu_A1_1", "clear_with_handoff")],
+               lambda: [tu("toolu_A1_2", T + "clear_with_handoff", handoff_path=arg)],
+               lambda: text("a1-ending")],
     }
     return S.get(name)
 
@@ -133,13 +140,32 @@ def printed_sid():
     return (re.findall(r"claude -r ([0-9a-f-]{36})", json.dumps(BODY[0].get("messages"))) or [""])[-1]
 
 
+# /goal's stop-condition judge: "no" blocks the turn end, "yes" ends it and clears the goal, "bad"
+# is not JSON, so the hook errors and the turn ends with the goal still set.
+JUDGE = ["bad"]
+JUDGED: list[str] = []
+# Main-loop requests answer the API's context-limit error: "once" until a summariser request,
+# "always" whatever happens.
+TOO_LONG = [""]
+TOO_LONG_ERROR = {"http_error": 400, "error": {"type": "invalid_request_error", "message": "prompt is too long: 1012345 tokens > 1000000 maximum"}}
+
+
 def reply(body):
     BODY[0] = body
     last = "\n".join(walk_strings([m.get("content") for m in trailing(body)]))
+    if "evaluating a stop-condition hook" in json.dumps(body.get("system") or ""):
+        JUDGED.append(json.dumps(body))
+        return text({"no": '{"ok": false, "reason": "JUDGE-NO"}', "yes": '{"ok": true, "reason": "JUDGE-YES"}'}.get(JUDGE[0], "not json"))
     if SUMMARY_MARK in last or SUMMARY_MARK in json.dumps(body.get("system") or ""):
+        if TOO_LONG[0]:
+            TOK[0] = 5_000  # what the compacted conversation reports
+        if TOO_LONG[0] == "once":
+            TOO_LONG[0] = ""
         return text("<summary>PROBE-SUMMARY-TEXT</summary>")
     if not is_main(body):
         return text("side-ok")
+    if TOO_LONG[0]:
+        return TOO_LONG_ERROR
     tr = last_tr(body)
     if tr and (m := re.match(r"toolu_([A-Z]\d)_(\d+)$", tr)):
         # the script's prompt is further up; its arg was captured in the tool_use inputs already
@@ -600,6 +626,107 @@ class Run:
         print("  stop hook consumed:", not flag.exists(), "| session changed:", self.sid() != sid0,
               "| last request holds:", [k for k in ("STOP-BLOCK", "after-stop-block", "cleared its own context", "clear cancelled") if k in flat(last)])
         check("goal: an armed clear still runs after a Stop hook blocked the turn end once", self.sid() != sid0)
+
+    def goal_state(self, label, n_j):
+        """Run a plain turn; report whether /goal's judge was asked at its end and what the screen shows."""
+        self.type(f"S:T1 {label}")
+        self.settle(6)
+        asked = [j for j in JUDGED[n_j:] if "GOALCOND-MARK" in j]
+        scr = self.sb.capture()
+        print(f"  {label}: judge asked {len(asked)}x | screen shows goal: {'/goal active' in scr or 'GOALCOND-MARK' in scr[-1500:]}")
+        return bool(asked)
+
+    def ph_goal_real(self, handoff, flag):
+        """The real /goal: is it still set after a clear, after a forced hop, after a ctxplan hop?
+        The judge answers no JSON, so each turn ends with the goal still set."""
+        JUDGE[0] = "bad"
+        TOK[0] = 120_000
+        self.type("/goal GOALCOND-MARK holds")
+        self.settle(6)
+        check("goal_real: the goal is set and judged at a turn end (baseline)", self.goal_state("baseline", 0))
+        sid0 = self.sid()
+        self.type(f"S:L1 arg={handoff}")
+        self.settle(10)
+        check("goal_real: the clear ran", self.sid() != sid0)
+        n_j = len(JUDGED)
+        print("  after clear:", "judged" if self.goal_state("after-clear", n_j) else "NOT judged")
+        # set it again, then a forced hop onto a fork of the session
+        self.type("/goal GOALCOND-MARK holds")
+        self.settle(6)
+        self.goal_state("before-hop", len(JUDGED))
+        src = self.sid()
+        target = self.run_p("FORK-FOR-HOP", "--resume", src, "--fork-session").get("session_id")
+        self.forks.discard(target)
+        time.sleep(1)
+        os.utime(self.sb.transcripts()[0].parent / f"{src}.jsonl")
+        self.type(f"S:H1 arg={target}")
+        self.settle(12)
+        check("goal_real: the hop ran", self.sid() == target, f"{src[:8]} -> {self.sid()[:8]}")
+        print("  after forced hop onto a fork:", "judged" if self.goal_state("after-hop", len(JUDGED)) else "NOT judged")
+        # ctxplan successor
+        self.type("/goal GOALCOND-MARK holds")
+        self.settle(6)
+        src = self.sid()
+        plan = self.sb.cwd / "plan-goal.toml"
+        plan.write_text(f'source = "{src}"\nlabel = "probe successor"\n\n[[op]]\nkind = "stub_results"\nturns = "1-"\nmin_tokens = 1\n')
+        self.type(f"S:X1 arg={plan}")
+        self.settle(12)
+        check("goal_real: the ctxplan hop ran", self.sid() != src)
+        print("  after ctxplan hop:", "judged" if self.goal_state("after-ctxplan-hop", len(JUDGED)) else "NOT judged")
+        JUDGE[0] = "yes"
+        self.goal_state("cleanup", len(JUDGED))
+
+    def ph_past_window(self, handoff, flag):
+        """A wake whose request is past the window: one compaction, then the wake's text comes back."""
+        TOK[0] = 990_000
+        n0, s0 = len(msg_bodies(self.mock)), len(msg_bodies(self.mock, main=False))
+        TOO_LONG[0] = "once"
+        self.type("WAKE-MARK-1 S:T1 do it", confirm=False)
+        self.settle(14)
+        summ = [b for b in msg_bodies(self.mock, main=False)[s0:] if SUMMARY_MARK in json.dumps(b)]
+        last = msg_bodies(self.mock)[-1]
+        check("past window: one compaction ran", len(summ) == 1, f"{len(summ)} summariser requests")
+        check("past window: the continuation holds the summary and the failed turn's input",
+              "PROBE-SUMMARY-TEXT" in flat(last) and "WAKE-MARK-1" in flat(last) and "Prompt is too long" in flat(last),
+              f"msgs={len(last['messages'])} {flat(last)[-400:]}")
+        check("past window: the continuation turn ran to its end", "toolu_T1_0" in flat(last))
+        # a session that stays past the window after its compaction gets no second one
+        s1 = len(msg_bodies(self.mock, main=False))
+        TOO_LONG[0] = "always"
+        self.type("WAKE-MARK-2 S:T1 again", confirm=False)
+        self.settle(14)
+        self.type("WAKE-MARK-3 S:T1 again", confirm=False)
+        self.settle(10)
+        summ = [b for b in msg_bodies(self.mock, main=False)[s1:] if SUMMARY_MARK in json.dumps(b)]
+        check("past window: a session still past the window after its rescue is not compacted again", len(summ) == 1, f"{len(summ)} summariser requests")
+        TOO_LONG[0] = ""
+        TOK[0] = 120_000
+        self.type("S:T1 recovered")
+        self.settle(6)
+
+    def ph_switch_arrivals(self, handoff, flag):
+        """Background jobs that finish around an armed clear: where does each notification land?"""
+        for k, d in enumerate([1.0, 1.5, 2.0, 2.5, 3.0, 4.0]):
+            TOK[0] = 120_000
+            n0 = len(msg_bodies(self.mock))
+            sid0 = self.sid()
+            t0 = time.time()
+            self.type(f"S:A1 arg={handoff} delay={d} tag=t{k}")
+            self.settle(10)
+            time.sleep(max(0, d + 3 - (time.time() - t0)))
+            self.settle(3)
+            reqs = msg_bodies(self.mock)[n0:]
+            mark = f"NOTIF-t{k}"
+            where = []
+            for b in reqs:
+                f = flat(b)
+                if f"task-notification" in f and mark in f:
+                    conv = "old" if f"S:A1 arg={handoff} delay={d}" in f else "new"
+                    hand = "after-handoff" if "cleared its own context" in f and f.index("cleared its own context") < f.rindex(mark) else "before-handoff" if "cleared its own context" in f else "no-handoff"
+                    where.append(f"{conv}/{hand}")
+            cancelled = any("clear cancelled" in flat(b) for b in reqs)
+            print(f"  delay {d}s: cleared={self.sid() != sid0} cancelled={cancelled} notification seen in: {sorted(set(where)) or 'NOWHERE'}"
+                  f" | {[l[-140:] for l in self.mod_lines() if 'cleared' in l or 'cancelled' in l or 'held' in l][-2:]}")
 
 
 def main():
