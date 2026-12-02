@@ -11,7 +11,8 @@ Interactive lead in tmux against the mock Messages API, no tokens spent. Script:
   patched: bob's first message comes from alice, his config entry says spawnedBy alice,
            alice gets "bob has shut down" and bob's pane closes; carol receives the lead's
            message and shutdown request (on 2.1.332+ they must carry a signature carol
-           trusts) and her pane closes; alice's exit closes dave's pane and removes him
+           trusts), her pane closes and the lead is told she has shut down; alice's exit
+           closes dave's pane and removes him
   stock:   alice's Agent call fails with "Teammates cannot spawn other teammates"
 tmux only.
 """
@@ -255,6 +256,8 @@ def run(binary: Path) -> Verdict:
                 seen["carol_pane_closed"] = bool(carol_pane) and bool(
                     wait_for(lambda: carol_pane not in {p["id"] for p in sb.panes()}, 30))
                 seen["carol_left_roster"] = bool(wait_for(lambda: _member(_team_config(sb), "carol") is None, 30))
+                seen["lead_told_carol"] = bool(wait_for(
+                    lambda: any("carol has shut down" in t for t in _requests(mock, "lead")), 30))
                 seen["alice_exited"] = bool(wait_for(lambda: _member(_team_config(sb), "alice") is None, 120))
                 seen["dave_pane_closed"] = bool(dave_pane) and bool(
                     wait_for(lambda: dave_pane not in {p["id"] for p in sb.panes()}, 30))
@@ -271,7 +274,7 @@ def run(binary: Path) -> Verdict:
     want = {"bob_from_alice": True, "bob_spawnedBy": "alice", "alice_told": True, "bob_pane_closed": True,
             "bob_left_roster": True, "carol_spawnedBy": "alice", "dave_spawnedBy": "alice",
             "carol_got_lead_message": True, "carol_got_lead_shutdown": True, "carol_pane_closed": True,
-            "carol_left_roster": True, "alice_exited": True, "dave_pane_closed": True, "dave_left_roster": True}
+            "carol_left_roster": True, "lead_told_carol": True, "alice_exited": True, "dave_pane_closed": True, "dave_left_roster": True}
     bad = {k: seen.get(k) for k, v in want.items() if seen.get(k) != v}
     if bad:
         return Verdict(STOCK, f"nested spawn ran but these checks failed: {bad} ({detail})")

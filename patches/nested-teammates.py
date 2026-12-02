@@ -71,15 +71,21 @@ phase 2. Every phase-2 edit keeps the phase-1 signature of the region it rewrite
       has no agent name (2.1.321's in-process spawner calls it after writing the entry).
   G5  (E5) Where a shutdown approval goes. In-process: to team-lead, whose process runs
       the teammate and removes it (phase 1 sent it to the spawner and left the spawner's
-      name in the lead process's `Date.nTp`). Pane: to whoever sent the request (Z1,
-      2.1.332+), else to the spawner. When that isn't the spawner, the spawner also gets
-      a plain "I have shut down." from the teammate. A failed team-config read is retried.
+      name in the lead process's `Date.nTp`). Pane: to whoever sent the request (Z1),
+      else to the spawner. When that isn't the spawner, the spawner also gets a plain
+      "I have shut down." from the teammate. A failed team-config read is retried.
   G9  (E6) A shutdown rejection goes to whoever sent the request, else to the spawner.
-  Z3  When a session's inbox poller processes a shutdown approval from a member that is
-      not in its in-memory roster, it still removes that member from the team config by
-      name (same bytes, two statements swapped). On 2.1.332+ the lead gets such an
-      approval from a nested teammate it asked to shut down itself, after the approval
-      has passed the lead's own request check.
+  G10 (E12) An in-process teammate may address its shutdown_response to anyone, its
+      spawner included (stock: team-lead only; G5 decides where the frame goes).
+  Z1  A pane teammate records who sent the shutdown request it received in `Date.nTq`
+      (2.1.332+: only a verified one).
+  Z4  When a session's inbox poller processes a shutdown approval, it removes the member
+      from the team config by name even when it isn't in its in-memory roster, and posts
+      the usual "<name> has shut down." notice either way: the lead gets one from a nested
+      teammate it asked to shut down itself.
+  G11 When an in-process teammate approves its shutdown, the in-process teammates it
+      spawned, and theirs (from the team config), are stopped too: their loops are aborted
+      and each sends the lead's process a shutdown confirmation, which Z4 processes.
 2.1.332+ only (lead-signed messages), so that the lead, and any spawner, can reach a
 teammate further down the tree: a spawner passes its teammate a list of verify keys, the
 one it generated for that teammate followed by its own list. A teammate trusts a signature
@@ -91,13 +97,11 @@ for the nearest ancestor it holds one for. Private keys never leave the process.
   G8  Before a write the signer would sign, the mailbox writer walks `spawnedBy` in the
       team config from the recipient up to a member whose key it holds and records that
       route in `Date.nTr` (the recipient itself when it holds its key).
-  Z1  A pane teammate records who sent the shutdown request it verified (`Date.nTq`).
 
 Not changed: permission and plan-approval requests still go to team-lead, which is where
-the human answers them. An in-process teammate's exit does not close the teammates it
-spawned (the lead's process still runs them and can shut them down). A teammate that
-answers an in-process shutdown request must still address its shutdown_response to
-team-lead (the frame goes there anyway).
+the human answers them (on 2.1.332+ the answer reaches a nested teammate through G8).
+The in-process cascade (G11) runs when the teammate approves a shutdown request; an
+in-process teammate that ends through its idle timeout leaves its teammates running.
 
 Bytes: every edit pays for itself inside its own region, from log or error
 strings in the same function (named in each builder below).
@@ -599,19 +603,40 @@ def g9(data: bytes):
     return [(m.start(), m.end(), fit(m.end() - m.start(), parts, 1, "G9"))]
 
 
-# Z3: when the poller processes a shutdown approval from a member that isn't in this session's
-# roster, it still removes it from the team config (by name). The lead gets one from a nested
-# teammate it asked to shut down itself (2.1.332+); the approval has passed the lead's
-# request check by then. Moves the roster-membership return below the removal; same bytes.
-Z3 = re.compile(
-    rb"if\(!(?P<oe>" + J + rb")\)return;(?P<rm>let (?P<te>" + J + rb")=" + J + rb"\.teamContext\?\.teamName;if\((?P=te)\)"
-    rb"await (?P<rk>" + J + rb")\((?P=te),\{agentId:(?P=oe),name:" + J + rb"\}," + J + rb"\);)(?=let\{notificationMessage:)"
+# Z4: when a session's inbox poller processes a shutdown approval, it removes the member from the
+# team config by name even when it isn't in this session's roster, and posts the usual "<name> has
+# shut down." notice either way. The lead gets such approvals from a nested teammate it asked to
+# shut down itself (after the lead's own request check) and, for the teammates of an in-process
+# teammate that shut down, from G11. Pays with the poller's "Removed" debug log and the
+# roster-membership returns. Upgrades the first phase-2 form (Z3, the same function with two
+# statements swapped).
+Z4 = re.compile(
+    rb"async function (?P<fn>" + J + rb")\((?P<h>" + J + rb"),(?P<H>" + J + rb"),(?P<z>" + J + rb"),(?P<J>" + J + rb")\)\{"
+    rb"if\(!(?P=h)\|\|!(?P=H)\.teamContext\?\.teammates\)return;let (?P<oe>" + J + rb")=Object\.entries\((?P=H)\.teamContext"
+    rb"\.teammates\)\.find\(\(\[,(?P<fv>" + J + rb")\]\)=>(?P=fv)\.name===(?P=h)\)\?\.\[0\];(?:if\(!(?P=oe)\)return;)?let (?P<te>"
+    + J + rb")=(?P=H)\.teamContext\?\.teamName;if\((?P=te)\)await (?P<rk>" + J + rb")\((?P=te),\{agentId:(?P=oe),name:(?P=h)\},"
+    rb"(?P=J)\);(?:if\(!(?P=oe)\)return;)?let\{notificationMessage:(?P<We>" + J + rb")\}=(?P=te)\?await (?P<gut>" + J
+    + rb")\((?P=te),(?P=oe),(?P=h),\"shutdown\",(?P=J)\):\{notificationMessage:`\$\{(?P=h)\} has shut down\.`\};(?P=z)\(\((?P<Ve>"
+    + J + rb")\)=>\{if\(!(?P=Ve)\.teamContext\?\.teammates\)return (?P=Ve);if\(!\((?P=oe) in (?P=Ve)\.teamContext\.teammates\)\)"
+    rb"return (?P=Ve);(?P<body>let\{\[(?P=oe)\]:" + J + rb",\.\.\." + J + rb"\}=(?P=Ve)\.teamContext\.teammates," + J + rb"=\{\.\.\."
+    rb"(?P=Ve)\.tasks\};for\(let\[" + J + rb",(?P<gt>" + J + rb")\]of Object\.entries\(" + J + rb"\)\)if\(" + J + rb"\((?P=gt)\)&&"
+    rb"(?P=gt)\.identity\.agentId===(?P=oe)\))(?P<rest>" + J + rb"\[" + J + rb"\]=\{[^`]{0,600}?\}\)),(?P<t>" + J + rb")\("
+    rb"`\[InboxPoller\] Removed \$\{(?P=h)\} \(\$\{(?P=oe)\}\) from teamContext`\)\}"
 )
 
 
-def z3(data: bytes):
-    (m,) = one(Z3, data, "Z3 poller member removal on shutdown (notificationMessage)")
-    return [(m.start(), m.end(), m.group("rm") + b"if(!" + m.group("oe") + b")return;")]
+def z4(data: bytes):
+    (m,) = one(Z4, data, "Z4 poller member removal on shutdown (Removed ... from teamContext)")
+    g = m.group
+    h, H, z, Jv, oe, te = g("h"), g("H"), g("z"), g("J"), g("oe"), g("te")
+    parts = [b"async function " + g("fn") + b"(" + h + b"," + H + b"," + z + b"," + Jv + b"){if(!" + h + b"||!" + H
+             + b".teamContext?.teammates)return;let " + oe + b"=Object.entries(" + H + b".teamContext.teammates).find(([,"
+             + g("fv") + b"])=>" + g("fv") + b".name===" + h + b")?.[0]," + te + b"=" + H + b".teamContext?.teamName;if(" + te
+             + b")await " + g("rk") + b"(" + te + b",{agentId:" + oe + b",name:" + h + b"}," + Jv + b");let " + g("We") + b"="
+             + oe + b"&&" + te + b"?(await " + g("gut") + b"(" + te + b"," + oe + b"," + h + b',"shutdown",' + Jv
+             + b")).notificationMessage:`${" + h + b"} has shut down.`;" + z + b"((" + g("Ve") + b")=>{if(!" + g("Ve")
+             + b".teamContext?.teammates)return " + g("Ve") + b";" + g("body") + g("rest"), b"}"]
+    return [(m.start(), m.end(), fit(m.end() - m.start(), parts, 1, "Z4"))]
 
 
 # --- 2.1.332+ only: lead-signed teammate messages reach nested teammates ---
@@ -733,21 +758,97 @@ G7_KEYS = re.compile(
 )
 
 
-# Z1: a pane teammate records who sent the shutdown request it verified (the approval goes back
-# there, G5). Pays with the poller's team_permission_update drop log.
-Z1 = re.compile(
+# Z1: a pane teammate records who sent the shutdown request it received (2.1.332+: verified), so
+# the approval goes back there (G5). Pays with the poller's team_permission_update drop log.
+_Z1_TAIL = (rb"(?P<mid>;else if\(" + J + rb"\)" + J + rb"\.push\((?P=Go)\);else if\(" + J + rb"\((?P=Go)\.text\)\)" + J
+            + rb"\()\"\[InboxPoller\] Dropping team_permission_update message: permission rules are never accepted from "
+            rb"the inbox\"")
+Z1 = re.compile(  # 2.1.332+
     rb"(?P<head>else if\((?P<Dn>" + J + rb")\)\{if\(" + J + rb"\(\)\?\.leadVerifyKey!==void 0&&" + J + rb"\.get\((?P<Go>"
-    + J + rb")\)===\"verified\"\)" + J + rb"\((?P=Dn)\.requestId," + J + rb",!0\))(?P<mid>;" + J + rb"\.push\((?P=Go)\)\}"
-    rb"else if\(" + J + rb"\)" + J + rb"\.push\((?P=Go)\);else if\(" + J + rb"\((?P=Go)\.text\)\)" + J + rb"\()"
-    rb"\"\[InboxPoller\] Dropping team_permission_update message: permission rules are never accepted from the inbox\""
+    + J + rb")\)===\"verified\"\)" + J + rb"\((?P=Dn)\.requestId," + J + rb",!0\))(?P<push>;" + J + rb"\.push\((?P=Go)\)\})"
+    + _Z1_TAIL.replace(rb"(?P<mid>;", rb"(?P<mid>")
+)
+Z1_UNSIGNED = re.compile(  # 2.1.321: the request branch only queues the message
+    rb"(?P<head>else if\(" + J + rb"\)" + J + rb"\.push\((?P<Go>" + J + rb")\))(?P<push>)" + _Z1_TAIL
 )
 
 
 def z1(data: bytes):
-    (m,) = one(Z1, data, "Z1 poller shutdown-request registration (Dropping team_permission_update message)")
-    parts = [m.group("head") + b"," + ASKER + b"=" + m.group("Go") + b".from" + m.group("mid")
+    ms = list(Z1.finditer(data)) if LEAD_VERIFY in data else list(Z1_UNSIGNED.finditer(data))
+    if len(ms) != 1:
+        raise Moved(f"Z1 poller shutdown-request branch (Dropping team_permission_update message): expected 1, found {len(ms)}")
+    m = ms[0]
+    parts = [m.group("head") + b"," + ASKER + b"=" + m.group("Go") + b".from" + m.group("push") + m.group("mid")
              + b'"[InboxPoller] Dropping team_permission_update message"', b""]
     return [(m.start(), m.end(), fit(m.end() - m.start(), parts, 1, "Z1"))]
+
+
+# G11: when an in-process teammate approves its shutdown, the in-process teammates it spawned (and
+# theirs, read from the team config) are stopped too: their loops are aborted and the lead's
+# process gets a shutdown confirmation from each, written by this process, so the lead's inbox
+# poller removes them from the roster and posts its notice (Z4). Pays with the in-process
+# branches' debug logs.
+G11 = re.compile(
+    rb"if\((?P<h>" + J + rb")\.teammateContext!==void 0\)" + J + rb"\(`\[SendMessageTool\] In-process teammate \$\{(?P<a>" + J
+    + rb")\} approving shutdown - aborting its own loop`\),(?P=h)\.teammateContext\.abortController\.abort\(\);"
+    rb"else if\((?P<k>" + J + rb")===\"in-process\"\)\{if\(" + J + rb"\(`\[SendMessageTool\] In-process teammate \$\{(?P=a)\} "
+    rb"approving shutdown - signaling abort`\),(?P<g>" + J + rb")\)\{let (?P<R>" + J + rb")=(?P=h)\.resolverState\(\),(?P<V>" + J
+    + rb")=(?P<IHe>" + J + rb")\((?P=g),(?P=R)\.tasks\);if\((?P=V)\?\.abortController\)(?P=V)\.abortController\.abort\(\),"
+    + J + rb"\(`\[SendMessageTool\] Aborted controller for in-process teammate \$\{(?P=a)\}`\);else " + J
+    + rb"\(`\[SendMessageTool\] Warning: Could not find task/abortController for \$\{(?P=a)\}`\)\}\}"
+)
+# The approval's config read and confirmation write (stock, phase-1 or G5 form) name the functions G11 calls.
+G11_NAMES = re.compile(
+    rb"let " + J + rb"=await (?P<VE>" + J + rb")\((?P<e>" + J + rb"),(?P<h>" + J + rb")\.storageV5\).{0,1200}?let " + J
+    + rb"=(?P<Wji>" + J + rb")\(\{requestId:" + J + rb",from:" + J + rb",paneId:" + J + rb",backendType:" + J
+    + rb"(?:,[^{}]{0,40})?\}\)," + J + rb"=await (?P<MM>" + J + rb")\((?:Date\.nT[pv]\|\|)?(?P<bl>" + J + rb"),\{from:" + J
+    + rb",text:(?P<str>" + J + rb")\(",
+    re.S,
+)
+
+
+def g11(data: bytes):
+    (m,) = one(G11, data, "G11 in-process shutdown approval (approving shutdown - aborting its own loop)")
+    ns = list(G11_NAMES.finditer(data, max(0, m.start() - 3000), m.start()))
+    if len(ns) != 1 or ns[0].group("h") != m.group("h"):
+        raise Moved("G11: the G5 form of the approval (config read and confirmation write) not found before it")
+    n, g = ns[0].group, m.group
+    d, mm = b"d$", b"m$"
+    _ids_free([n("VE"), n("e"), g("h"), g("a"), g("IHe"), n("MM"), n("str"), n("Wji"), n("bl")], [d, mm], "G11")
+    h, e = g("h"), n("e")
+    frame = (n("str") + b"(" + n("Wji") + b'({requestId:"",from:' + mm + b'.name,paneId:"in-process",backendType:"in-process"}))')
+    parts = [b"if(" + h + b".teammateContext!==void 0){let " + d + b"=[" + g("a") + b"];for(let " + mm + b" of(await " + n("VE")
+             + b"(" + e + b"," + h + b".storageV5))?.members??[])" + d + b".includes(" + mm + b".spawnedBy)&&(" + d + b".push("
+             + mm + b".name)," + g("IHe") + b"(" + mm + b".agentId," + h + b".resolverState().tasks)?.abortController?.abort(),"
+             + b"await " + n("MM") + b"(" + n("bl") + b",{from:" + mm + b".name,text:" + frame + b",timestamp:new Date()"
+             + b".toISOString()}," + e + b"," + h + b".storageV5));" + h + b".teammateContext.abortController.abort()}else if("
+             + g("k") + b'==="in-process")' + g("g") + b"&&" + g("IHe") + b"(" + g("g") + b"," + h
+             + b".resolverState().tasks)?.abortController?.abort();", b""]
+    return [(m.start(), m.end(), fit(m.end() - m.start(), parts, 1, "G11"))]
+
+
+# G10: (E12) an in-process teammate may address its shutdown_response to anyone, its spawner
+# included; G5 decides where the confirmation goes. Pays with the cross-session error text.
+G10 = re.compile(
+    rb"message:\"structured messages cannot be sent cross-session\"(?P<mid>,errorCode:9\};if\((?P<e>" + J
+    + rb")\.message\.type===\"shutdown_response\"&&(?P=e)\.to!==(?P<bl>" + J + rb")&&(?P=e)\.to!=" + PARENT + rb")"
+    rb"(?P<rest>\)return\{result:!1,message:`send shutdown_response to \"\$\{" + PARENT + rb"\|\|(?P=bl)\}\"`,errorCode:9\}) *;"
+)
+# `let r=resolve(<tool context>,<call context>)` opens validateInput; r.teammateContext is the
+# calling in-process teammate's context (the call-context argument itself doesn't carry it).
+VALIDATE = re.compile(rb"validateInput\((?P<e>" + J + rb")," + J + rb"\)\{let (?P<g>" + J + rb")=" + J + rb"\(" + J + rb","
+                      + J + rb"\)[,;]")
+
+
+def g10(data: bytes):
+    (m,) = one(G10, data, "G10 SendMessage validateInput (phase-1 form of the shutdown_response check)")
+    heads = [v for v in VALIDATE.finditer(data, max(0, m.start() - 6000), m.start()) if v.group("e") == m.group("e")]
+    if not heads:
+        raise Moved("G10: SendMessage validateInput(<input>,<context>) not found before the shutdown_response check")
+    ctx = heads[-1].group("g")
+    parts = [b'message:"only plain text cross-session"' + m.group("mid") + b"&&!" + ctx + b".teammateContext"
+             + m.group("rest"), b";"]
+    return [(m.start(), m.end(), fit(m.end() - m.start(), parts, 1, "G10"))]
 
 
 # (edit, byte string or regex present once it is applied, byte string the binary must have for the edit to apply)
@@ -758,7 +859,7 @@ EDITS = (
     (e6, b'"Failed to write the shutdown rejection \\u2014 nothing was sent. Try again."', None),
     (e7, b"(`[Reconnection] team ctx ", None), (e8, re.compile(rb"\.length>0&&!!" + J + rb"\.teamContext *\)\{(?=" + J + rb"\(`\[InboxPoller\] Found \$\{" + J + rb"\.length\} shutdown approval)"), None), (e9, b"return " + SELF + b"&&", None),
     (e10, b"||!" + SELF + b"&&", None), (e11, b"failed idle notification not sent: ", None),
-    (e12, b".to!=" + PARENT + b")return", None),
+    (e12, b'send shutdown_response to "${' + PARENT + b"||", None),
     (f12, b".from==" + PARENT + b")||", LEAD_VERIFY), (f3, b"'s spawner can shut it down. Nothing sent.`", LEAD_VERIFY),
     (f5, re.compile(J + rb"= {20,}(?P<yo>" + J + rb")\?\.from===" + J + rb"\.from\?(?P=yo):null"), LEAD_VERIFY),
 )
@@ -767,9 +868,11 @@ EDITS2 = (
     (g3, re.compile(rb"\{spawnedBy:" + J + rb"\.teammateContext\?\.agentName,agentType:"), None),
     (g4, b"," + SELF + b"&&{spawnedBy:", None), (g5, b"=" + SPAWNER + b")||", None),
     (g9, b"(" + ASKER + b"||" + PARENT + b"||", None),
-    (z3, re.compile(rb"\);if\(!" + J + rb"\)return;let\{notificationMessage:"), None),
+    (z4, re.compile(J + rb"&&" + J + rb"\?\(await " + J + rb"\(" + J + rb"," + J + rb"," + J + rb",\"shutdown\","), None), (z1, b"," + ASKER + b"=", None),
+    (g11, b".spawnedBy)&&(", None),
+    (g10, re.compile(rb"&&!" + J + rb"\.teammateContext\)return\{result:!1,message:`send shutdown_response"), None),
     (g6, G6_NEW, LEAD_VERIFY), (g7, b'.split(".").slice(1).some(', LEAD_VERIFY),
-    (g8, b"(" + ROUTE + b"||={})[", LEAD_VERIFY), (z1, b"," + ASKER + b"=", LEAD_VERIFY),
+    (g8, b"(" + ROUTE + b"||={})[", LEAD_VERIFY),
 )
 PHASES = (EDITS, EDITS2)
 
