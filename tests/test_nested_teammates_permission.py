@@ -10,6 +10,8 @@ tokens spent. Script:
   patched: the file is written and carol sees the Write result (on 2.1.332+ the answer must
            carry a signature carol trusts, made with the lead's key for alice)
   stock:   alice's Agent call fails with "Teammates cannot spawn other teammates"
+Against the first version of the patch (44737cc) on 2.1.332, which nests but has no signing
+routes, it fails: the lead is never prompted and the file is not written (checked 2026-12-02).
 tmux only.
 """
 
