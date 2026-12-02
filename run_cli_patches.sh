@@ -35,9 +35,37 @@
 # to. Relative entries resolve against $CLAUDE_CONFIG_DIR like EXTRA_DIRS. Each
 # target gets the whole patch pass through CLAUDE_CLI_PATCH_TARGET, including
 # zz-bytecode-off, and its own `.orig` backup next to it.
+#
+# CLAUDE_CLI_PATCHES_JSON_OUTPUT=1 is for running this as an `"async": true`
+# hook, so a pass on a freshly updated binary (tens of seconds) doesn't hold up
+# session start. An async hook's plain stdout never reaches Claude; with this
+# set, everything the runner would print to stdout is wrapped as SessionStart
+# `additionalContext` JSON, which Claude Code delivers on the next turn. The
+# running session never benefits from waiting anyway: a patch writes a new file
+# and renames it over the binary, and the process already started keeps the
+# old image.
 set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
+
+# `python3` can be on PATH but non-functional — e.g. the Windows Store app
+# execution alias, which exits nonzero without running anything. Probe once
+# up front and fall back to `python` if that's the case.
+PYTHON=python3
+if ! python3 -c "" >/dev/null 2>&1; then
+    if command -v python >/dev/null 2>&1 && python -c "" >/dev/null 2>&1; then
+        PYTHON=python
+    fi
+fi
+
+if [ "${CLAUDE_CLI_PATCHES_JSON_OUTPUT:-}" = "1" ]; then
+    _notices="$(CLAUDE_CLI_PATCHES_JSON_OUTPUT= bash "$0" "$@")"
+    [ -n "$_notices" ] && printf '%s' "$_notices" | "$PYTHON" -c '
+import json, sys
+print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": sys.stdin.read()}}))'
+    exit 0
+fi
+
 DIR="${CLAUDE_CLI_PATCHES_DIR:-$HERE/patches}"
 SKIP=",${CLAUDE_CLI_PATCHES_SKIP:-},"
 CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
@@ -63,16 +91,6 @@ for _d in ${_extra+"${_extra[@]}"}; do
 done
 
 [ "${#DIRS[@]}" -gt 0 ] || exit 0
-
-# `python3` can be on PATH but non-functional — e.g. the Windows Store app
-# execution alias, which exits nonzero without running anything. Probe once
-# up front and fall back to `python` if that's the case.
-PYTHON=python3
-if ! python3 -c "" >/dev/null 2>&1; then
-    if command -v python >/dev/null 2>&1 && python -c "" >/dev/null 2>&1; then
-        PYTHON=python
-    fi
-fi
 
 # Order by BASENAME across every directory, not directory-by-directory: the
 # `zz-` prefix means "runs last" (zz-bytecode-off.py makes the other patches'
