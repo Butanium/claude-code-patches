@@ -15,7 +15,7 @@ on a model with less than 1M), the model reads one line, modelled on the AI Vill
 > [Context info] Your context is now about 512,000 tokens (it passed 500,000) of a 1,000,000
 > window. This is just fyi, feel free to continue what you're doing or plan a context
 > adjustment (tools `mcp__context-info__compact`, `mcp__context-info__clear_with_handoff`,
-> `mcp__context-info__hop` through ToolSearch; the successor-context skill). No need to mention
+> `mcp__context-info__hop` through ToolSearch; the context-edit skill). No need to mention
 > it to the person.
 
 - Each threshold is announced once. It is announced again only after the context fell more than
@@ -36,11 +36,11 @@ arms the action; it runs 200 ms after the turn ends.
 |---|---|
 | `compact({ instructions?, then? })` | the conversation is compacted as `/compact` does, then the model is prompted with `then` (default "Continue what you were doing.") |
 | `clear_with_handoff({ handoff_path, note? })` | `/clear`, then the fresh conversation is prompted to read the handoff file first; the prompt names the old session |
-| `hop({ session_id, rest?, welcome?, force? })` | `/resume <session_id>` onto a successor written by `ctxplan apply` (successor-context skill), then a welcome prompt unless `rest` |
+| `hop({ session_id, rest?, welcome?, force? })` | `/resume <session_id>` onto the context `ctxplan apply` edited (context-edit skill), then a welcome prompt unless `rest` |
 
 What stops an armed action, with the model told why in a row or a prompt:
 
-- **A later tool call in the same turn** cancels a clear or a hop: the handoff or the successor
+- **A later tool call in the same turn** cancels a clear or a hop: the handoff or the edited context
   would miss that work.
 - **Anything that arrives** from the step of the arming call to the turn's end cancels a clear
   or a hop: a prompt (the person's or another mod's), a task notification, a team message.
@@ -77,8 +77,8 @@ a turn ends normally. Terminal, desktop app and Remote Control sessions only, as
   person's (the engine also leaves a typed one in the prompt box as a draft). Seen for typed
   prompts; for notifications and team messages it follows from the code, as none arrived inside
   the window in the probes.
-- `/goal`: a hop keeps the goal (resume restores it from the successor's transcript, a ctxplan
-  successor's too); a clear drops it. This rarely matters: an armed action waits for the turn's
+- `/goal`: a hop keeps the goal (resume restores it from the transcript, an edited
+  one's too); a clear drops it. This rarely matters: an armed action waits for the turn's
   real end, which with a goal set comes when its check finds the condition met, which clears the
   goal. A goal outlives such a turn end only when its check failed, and then a clear loses it.
   While the check says "not met", the model goes on, and its next tool call cancels a clear or
@@ -95,7 +95,7 @@ a turn ends normally. Terminal, desktop app and Remote Control sessions only, as
 | subagent, in-process teammate | no | refused | refused | refused |
 
 The desktop app and Remote Control sessions have no `/resume`, and the app only opens sessions
-it created itself (its host tools answer "No session with id …" for a ctxplan successor). A
+it created itself (its host tools answer "No session with id …" for a session ctxplan wrote). A
 `-p` run is meant to end with its turn, so nothing may run after it.
 
 ## Prompt cache

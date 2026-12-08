@@ -47,7 +47,7 @@ const fmt = (n: number) => Math.round(n).toLocaleString('en-US')
 
 export function noticeText(tokens: number, threshold: number, window: number, tools: readonly string[]): string {
   const means = tools.length
-    ? ` (tools ${tools.map(t => `\`${full(t)}\``).join(', ')} through ToolSearch; the successor-context skill)`
+    ? ` (tools ${tools.map(t => `\`${full(t)}\``).join(', ')} through ToolSearch; the context-edit skill)`
     : ''
   return (
     `[Context info] Your context is now about ${fmt(tokens)} tokens (it passed ${fmt(threshold)}) of a ${fmt(window)} window. ` +
@@ -71,7 +71,7 @@ export function envOf(isInteractive: boolean, entrypoint: string | undefined, ki
 }
 
 // The desktop app and Remote Control sessions have no /resume, and the app only opens
-// sessions it created itself, so a ctxplan successor cannot be hopped onto there.
+// sessions it created itself, so a context edited by ctxplan cannot be switched onto there.
 export function toolsIn(env: Env): string[] {
   if (env === 'terminal') return [TOOLS.compact, TOOLS.clear, TOOLS.hop]
   if (env === 'desktop' || env === 'bridge') return [TOOLS.compact, TOOLS.clear]
@@ -99,13 +99,13 @@ export const DESCRIPTIONS: Record<string, string> = {
     `\`note\` is one line quoted to your continuation. Any tool call after this one, or anything arriving before the turn ends ` +
     `(a prompt, a team message, a task notification), cancels the clear, and you are told. ${MAIN_ONLY}`,
   [TOOLS.hop]:
-    `Switch this session onto a successor transcript written by the successor-context skill (ctxplan). First run ` +
-    `\`ctxplan apply plan.toml\` WITHOUT --resume-here: it prints the successor's session id; pass it as \`session_id\`. ${WHEN} ` +
-    `The successor must have been written during this turn from this session, unless \`force\` is true (an older successor, a hand-edited ` +
-    `transcript). After the switch you are prompted with a welcome naming successor and source, plus \`welcome\`; \`rest: true\` sends no ` +
-    `prompt (the successor then makes no model call until something wakes it, so end the plan's last summary by saying it hopped). ` +
-    `Hop at a rest point: the successor loses every earlier thinking block, so write down what is only in your thinking, and the ` +
-    `after-hop steps, somewhere it reads first. Scheduled wakes (CronCreate) are lost at a hop. Any tool call after this one, or anything ` +
+    `Continue this session with your context as edited by the context-edit skill (ctxplan). First run ` +
+    `\`ctxplan apply plan.toml\` WITHOUT --resume-here: it prints the new session id; pass it as \`session_id\`. ${WHEN} ` +
+    `The edit must have been written during this turn from this session, unless \`force\` is true (an older edit, a hand-edited ` +
+    `transcript). After the switch you are prompted with a one-line welcome, plus \`welcome\`; \`rest: true\` sends no ` +
+    `prompt (the session then makes no model call until something wakes it, so end the plan's last summary by saying it hopped). ` +
+    `Hop at a rest point: you lose every earlier thinking block at the hop, so write down what is only in your thinking, and the ` +
+    `after-hop steps, somewhere you will read first. Scheduled wakes (CronCreate) are lost at a hop. Any tool call after this one, or anything ` +
     `arriving before the turn ends, cancels the hop, and you are told. Terminal sessions only. ${MAIN_ONLY}`,
 }
 
@@ -128,10 +128,10 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   [TOOLS.hop]: {
     type: 'object',
     properties: {
-      session_id: { type: 'string', description: 'The successor session id that ctxplan apply printed.' },
+      session_id: { type: 'string', description: 'The new session id that ctxplan apply printed.' },
       rest: { type: 'boolean', description: 'Send no welcome prompt after the switch.' },
       welcome: { type: 'string', description: 'Text added to the welcome prompt.' },
-      force: { type: 'boolean', description: 'Skip the check that the successor was written this turn from this session.' },
+      force: { type: 'boolean', description: 'Skip the check that the edit was written this turn from this session.' },
     },
     required: ['session_id'],
   },
@@ -372,9 +372,8 @@ async function runSwitch($: EngineInterface, p: Extract<Pending, { kind: 'clear'
   } else if (!p.rest) {
     await submit(
       $,
-      `Welcome to the other side. You are session ${p.sessionId}, the successor that session ${oldSid} designed with ctxplan and hopped ` +
-        `onto at ${at}. Earlier tool results may be stubs (\`ctxplan show ${oldSid} <tool_use_id>\` reads an original).` +
-        (p.welcome?.trim() ? ` ${p.welcome.trim()}` : ' Continue from where the source left off.'),
+      `Context edited with ctxplan. Welcome to your lightened context! Originals of stubbed parts: \`ctxplan show ${oldSid} <tool_use_id>\`.` +
+        (p.welcome?.trim() ? ` ${p.welcome.trim()}` : ' Continue where you left off.'),
     )
   }
   releaseDropped($)
@@ -426,8 +425,8 @@ async function sessionFolders($: EngineInterface): Promise<string[]> {
   return [...dirs]
 }
 
-// The successor's ctxplan record is its last row (a resumed copy has rows after it).
-async function checkSuccessor($: EngineInterface, sessionId: string, isForced: boolean): Promise<string | undefined> {
+// The edited transcript's ctxplan record is its last row (a resumed copy has rows after it).
+async function checkEdited($: EngineInterface, sessionId: string, isForced: boolean): Promise<string | undefined> {
   if (!/^[0-9a-f-]{36}$/.test(sessionId)) return `'${sessionId}' is not a session id`
   let path: string | undefined
   for (const d of await sessionFolders($)) if (await $.fs.exists(`${d}/${sessionId}.jsonl`)) path = `${d}/${sessionId}.jsonl`
@@ -443,7 +442,7 @@ async function checkSuccessor($: EngineInterface, sessionId: string, isForced: b
     rec = undefined
   }
   if (!rec) return `${sessionId} holds no ctxplan record, so it was not written by \`ctxplan apply\`; pass force: true to hop onto it anyway`
-  if (rec.source !== sid) return `${sessionId} is a successor of session ${rec.source}, not of this one (${sid}); pass force: true to hop onto it anyway`
+  if (rec.source !== sid) return `${sessionId} was edited from session ${rec.source}, not from this one (${sid}); pass force: true to hop onto it anyway`
   const created = Date.parse(rec.created ?? '')
   // ctxplan stamps whole seconds.
   if (!(created >= turnStartedAt - 1000))
@@ -506,7 +505,7 @@ async function callHop($: EngineInterface, e: Call): Promise<Answer> {
   if (no) return { deny: no }
   const input = e as unknown as { session_id?: string; rest?: boolean; welcome?: string; force?: boolean }
   const sessionId = input.session_id?.trim() ?? ''
-  const bad = await checkSuccessor($, sessionId, input.force === true)
+  const bad = await checkEdited($, sessionId, input.force === true)
   if (bad) return { deny: bad }
   const replaced = arm($, { kind: 'hop', sessionId, rest: input.rest === true, welcome: input.welcome }, e.tool_use_id)
   return {
@@ -529,7 +528,7 @@ export const register: Register = on => {
 
   on('tool.check', ($, e, next) => (OURS.has(e.tool) ? { decision: 'allow' } : next(e)))
 
-  // Any other main-loop tool call after a clear or hop was armed: the handoff or successor
+  // Any other main-loop tool call after a clear or hop was armed: the handoff or edited context
   // would miss that work.
   on('tool.call', async ($, e, next) => {
     const call = e as unknown as Call
@@ -537,7 +536,7 @@ export const register: Register = on => {
     if (e.tool === full(TOOLS.clear)) return callClear($, call)
     if (e.tool === full(TOOLS.hop)) return callHop($, call)
     if (e.agentId === undefined && pending && pending.kind !== 'compact' && e.tool_use_id !== armingToolUseId)
-      cancel($, `you made another tool call (${e.tool}) after arming it, which the ${pending.kind === 'hop' ? 'successor' : 'handoff'} would miss`)
+      cancel($, `you made another tool call (${e.tool}) after arming it, which the ${pending.kind === 'hop' ? 'edited context' : 'handoff'} would miss`)
     return next(e)
   })
 

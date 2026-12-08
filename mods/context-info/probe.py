@@ -133,7 +133,7 @@ def script(name, last):
 
 
 BODY = [None]
-CTXPLAN = Path.home() / ".claude/skills/successor-context/ctxplan.py"
+CTXPLAN = Path.home() / ".claude/skills/context-edit/ctxplan.py"
 
 
 def printed_sid():
@@ -434,8 +434,8 @@ class Run:
         self.settle(12)
         last = msg_bodies(self.mock)[-1]
         check("hop: the welcome prompt ran in the target conversation",
-              "Welcome to the other side" in flat(last) and "WELCOME-MARK" in flat(last) and "FORK-FOR-HOP" in flat(last) and "S:H1" not in flat(last),
-              f"msgs={len(last['messages'])} has: {[k for k in ('Welcome to the other side', 'FORK-FOR-HOP', 'S:H1', 'HOP-SOURCE-MARK') if k in flat(last)]}")
+              "Welcome to your lightened context" in flat(last) and "WELCOME-MARK" in flat(last) and "FORK-FOR-HOP" in flat(last) and "S:H1" not in flat(last),
+              f"msgs={len(last['messages'])} has: {[k for k in ('Welcome to your lightened context', 'FORK-FOR-HOP', 'S:H1', 'HOP-SOURCE-MARK') if k in flat(last)]}")
 
     def host(self, env_extra, binary=None):
         """A stream-json host that keeps the session open, as the desktop app and Remote Control do."""
@@ -562,7 +562,7 @@ class Run:
         os.utime(self.sb.transcripts()[0].parent / f"{src}.jsonl")
         n0 = len(msg_bodies(self.mock))
         self.type(f"S:H1 arg={target}")
-        check("lead with a live teammate: the hop ran", self.seen("Welcome to the other side", n0, 40))
+        check("lead with a live teammate: the hop ran", self.seen("Welcome to your lightened context", n0, 40))
         self.settle(6)
         n0 = len(msg_bodies(self.mock))
         self.inbox("team-lead", "mate", "TO-LEAD-2 after your hop")
@@ -596,13 +596,13 @@ class Run:
         check("compact: the continuation prompt follows", any("THEN-B1" in flat(b) and "The compaction you asked for is done" in flat(b) for b in allr))
 
     def ph_hop_ctxplan(self, handoff, flag):
-        """The real path: `ctxplan apply` writes the successor in the same turn, then the hop tool, unforced."""
+        """The real path: `ctxplan apply` writes the edit in the same turn, then the hop tool, unforced."""
         TOK[0] = 120_000
         self.type("CTX-SOURCE-MARK S:T1 before")
         self.settle(5)
         src = self.sid()
         plan = self.sb.cwd / "plan.toml"
-        plan.write_text(f'source = "{src}"\nlabel = "probe successor"\n\n[[op]]\nkind = "stub_results"\nturns = "1-"\nmin_tokens = 1\n')
+        plan.write_text(f'source = "{src}"\nlabel = "probe edit"\n\n[[op]]\nkind = "stub_results"\nturns = "1-"\nmin_tokens = 1\n')
         n0 = len(msg_bodies(self.mock))
         self.type(f"S:X1 arg={plan}")
         self.settle(12)
@@ -610,10 +610,10 @@ class Run:
         res = re.findall(r'toolu_X1_1", "type": "tool_result", "content": "([^"]{0,160})', " ".join(flat(b) for b in reqs))
         print("  ctxplan printed:", printed_sid() or "(no id)", "| hop tool result:", res[-1:] )
         last = reqs[-1]
-        check("hop after ctxplan apply: accepted without force and the welcome ran in the successor",
-              "Welcome to the other side" in flat(last) and "WELCOME-X1" in flat(last) and self.sid() != src,
+        check("hop after ctxplan apply: accepted without force and the welcome ran after the switch",
+              "Welcome to your lightened context" in flat(last) and "WELCOME-X1" in flat(last) and self.sid() != src,
               f"sid {src[:8]} -> {self.sid()[:8]}")
-        check("hop after ctxplan apply: the successor holds the source's conversation with stubbed results",
+        check("hop after ctxplan apply: the edited context holds the conversation with stubbed results",
               "CTX-SOURCE-MARK" in flat(last) and "ctxplan show" in flat(last))
 
     def ph_goal(self, handoff, flag):
@@ -663,12 +663,12 @@ class Run:
         self.settle(12)
         check("goal_real: the hop ran", self.sid() == target, f"{src[:8]} -> {self.sid()[:8]}")
         print("  after forced hop onto a fork:", "judged" if self.goal_state("after-hop", len(JUDGED)) else "NOT judged")
-        # ctxplan successor
+        # ctxplan edit
         self.type("/goal GOALCOND-MARK holds")
         self.settle(6)
         src = self.sid()
         plan = self.sb.cwd / "plan-goal.toml"
-        plan.write_text(f'source = "{src}"\nlabel = "probe successor"\n\n[[op]]\nkind = "stub_results"\nturns = "1-"\nmin_tokens = 1\n')
+        plan.write_text(f'source = "{src}"\nlabel = "probe edit"\n\n[[op]]\nkind = "stub_results"\nturns = "1-"\nmin_tokens = 1\n')
         self.type(f"S:X1 arg={plan}")
         self.settle(12)
         check("goal_real: the ctxplan hop ran", self.sid() != src)
